@@ -69,8 +69,11 @@ public sealed partial class Dashboard
             Send(new { type = "setOverlayPosition", value });
         }, key => T(key == "taskbar" ? "Follow Taskbar" : Words(key)));
         var preview = ActionButton(T("Preview"), () => Send(new { type = "previewOverlay" }));
-        Expandable("overlay", T("Status Overlay"), header, Stack(false, 0,
-            SettingRow("Position", position), SettingRow("Show preview", preview)));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(position, T("Position"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(preview, T("Show preview"));
+        var row = SettingRow("Position", Stack(true, 8, position, preview));
+        row.SizeChanged += (_, e) => position.Width = Math.Clamp(e.NewSize.Width - preview.ActualWidth - 148, 136, 196);
+        Expandable("overlay", T("Status Overlay"), header, Stack(false, 0, row));
         Setting("Theme", Choice(["auto", "dark", "light"], Data.S("theme"), theme =>
         {
             Data["theme"] = theme;

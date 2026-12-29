@@ -86,6 +86,7 @@ internal static class StatusHud
         lines.Children.Add(Text(name, 12.75, 600, 1, -8.45, light));
         lines.Children.Add(Text(detail, 12.75, 400, light ? .63 : .303, 7.8, light));
         row.Children.Add(lines);
+        if (status.S("kind") == "disconnected") return row;
         var indicator = new ContentControl
         {
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,

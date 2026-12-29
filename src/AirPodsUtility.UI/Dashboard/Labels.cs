@@ -1,29 +1,29 @@
 namespace AirPodsUtility;
 
-// Reuse AirPodsUtility strings wherever the native shell exposes an existing control.
+// Reuse localized strings wherever the native shell exposes an existing control.
 public sealed partial class Dashboard
 {
     private static readonly Dictionary<string, string> Keys = new()
     {
         ["Microphone"] = "mic.title", ["Hotkeys"] = "hotkeys.title",
         ["Start with Windows"] = "windows.startup",
-        ["Theme"] = "windows.theme", ["Language"] = "lang.title", ["Ear detection"] = "features.ear",
-        ["Conversation awareness"] = "features.conversation", ["Personalized volume"] = "features.personalizedVolume",
-        ["Allow off"] = "features.allowOff", ["Noise cancellation with one AirPod"] = "features.oneBud",
-        ["Conversation volume"] = "features.duck", ["Heart rate"] = "features.heartRate",
-        ["Hearing aid"] = "features.hearingAid", ["Press speed"] = "controls.pressSpeed",
-        ["Hold duration"] = "controls.holdDuration", ["Tone volume"] = "controls.tone",
-        ["Noise control"] = "nc.title", ["Press and hold to cycle"] = "stem.title",
-        ["Low audio latency"] = "windows.latency", ["Low microphone latency"] = "windows.latencyMic",
-        ["HD voice"] = "windows.hdVoice", ["Disable hands-free audio"] = "windows.handsFree",
-        ["Microphone mode"] = "mic.mode",
+        ["Theme"] = "windows.theme", ["Language"] = "lang.title", ["Automatic Ear Detection"] = "features.ear",
+        ["Conversation Awareness"] = "features.conversation", ["Personalized Volume"] = "features.personalizedVolume",
+        ["Off Listening Mode"] = "features.allowOff", ["Noise Cancellation with One AirPod"] = "features.oneBud",
+        ["Lower Media Volume To"] = "features.duck", ["Heart Rate"] = "features.heartRate",
+        ["Hearing Aid"] = "features.hearingAid", ["Press Speed"] = "controls.pressSpeed",
+        ["Press and Hold Duration"] = "controls.holdDuration", ["Tone Volume"] = "controls.tone",
+        ["Listening Mode"] = "nc.title", ["Press and Hold AirPods"] = "stem.title",
+        ["Low Audio Latency"] = "windows.latency", ["Low Microphone Latency"] = "windows.latencyMic",
+        ["HD Voice"] = "windows.hdVoice", ["Disable Hands-Free Audio"] = "windows.handsFree",
+        ["Microphone Mode"] = "mic.mode",
     };
 
     private static readonly Dictionary<string, string> Chinese = new()
     {
         ["Listening Modes"] = "聆听模式", ["Listening Mode Cycle"] = "循环切换聆听模式",
         ["Microphone Modes"] = "麦克风模式", ["Microphone Mode Cycle"] = "循环切换麦克风模式",
-        ["Conversation Awareness"] = "对话感知",
+        ["Listening Mode Button"] = "聆听模式按钮", ["Automatic Head Detection"] = "自动头部检测",
         ["Expand"] = "展开", ["Collapse"] = "收起", ["Taken"] = "已占用", ["Conflict"] = "冲突",
         ["Hide Tray Icon"] = "隐藏托盘图标", ["Status Overlay"] = "状态悬浮窗", ["Position"] = "位置", ["Preview"] = "预览", ["Show preview"] = "显示预览",
         ["Follow Taskbar"] = "跟随任务栏", ["Top left"] = "左上角", ["Top center"] = "顶部居中", ["Top right"] = "右上角",
@@ -46,7 +46,7 @@ public sealed partial class Dashboard
     {
         ["Listening Modes"] = "Hörmodi", ["Listening Mode Cycle"] = "Hörmodus wechseln",
         ["Microphone Modes"] = "Mikrofonmodi", ["Microphone Mode Cycle"] = "Mikrofonmodus wechseln",
-        ["Conversation Awareness"] = "Konversationserkennung", ["Expand"] = "Erweitern", ["Collapse"] = "Reduzieren",
+        ["Listening Mode Button"] = "Hörmodustaste", ["Automatic Head Detection"] = "Automatische Kopferkennung", ["Expand"] = "Erweitern", ["Collapse"] = "Reduzieren",
         ["Taken"] = "Belegt", ["Conflict"] = "Konflikt", ["Type a hotkey"] = "Tastenkombination eingeben",
         ["Press keys…"] = "Tasten drücken…", ["No paired AirPods"] = "Keine gekoppelten AirPods",
         ["Quit AirPods Utility?"] = "AirPods Utility beenden?",
@@ -74,7 +74,7 @@ public sealed partial class Dashboard
             "Hide Tray Icon" => "Das App-Symbol im Infobereich der Taskleiste ausblenden.",
             "Status Overlay" => "Statusänderungen und Warnungen bei niedrigem Akkustand anzeigen.",
             "Microphone" => Local("mic.sideDesc", "Das Mikrofon für die Spracheingabe auswählen."),
-            "Press and hold to cycle" => "Mindestens zwei Modi auswählen.",
+            "Listening Mode Button" or "Press and Hold AirPods" => "Wähle die Hörmodi aus, zwischen denen du wechseln möchtest.",
             _ => null
         };
         bool zh = Data.S("lang") == "zh-CN";
@@ -84,7 +84,7 @@ public sealed partial class Dashboard
             "Hide Tray Icon" => zh ? "在任务栏通知区域隐藏应用图标。" : "Hide the app icon in the taskbar notification area.",
             "Status Overlay" => zh ? "显示状态变化和低电量提醒。" : "Show status changes and low battery alerts.",
             "Microphone" => Local("mic.sideDesc", "Choose which AirPod picks up your voice."),
-            "Press and hold to cycle" => zh ? "长按耳机柄时在所选模式间切换。" : "Select two or more listening modes.",
+            "Listening Mode Button" or "Press and Hold AirPods" => zh ? "选择要切换的聆听模式。" : "Choose which listening modes to cycle through.",
             _ => null
         };
     }
@@ -100,9 +100,7 @@ public sealed partial class Dashboard
 
     private void Relabel()
     {
-        QuitLabel.Text = T("Quit");
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(QuitItem, QuitLabel.Text);
-        ToolTipService.SetToolTip(QuitItem, QuitLabel.Text);
+        QuitItem.Content = T("Quit");
         foreach (var item in Rail.MenuItems.OfType<NavigationViewItem>())
             item.Content = T((string)item.Tag);
         Root.FlowDirection = Data.B("rtl") ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;

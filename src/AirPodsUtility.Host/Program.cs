@@ -18,7 +18,7 @@ internal static class Program
         {
             if (arg.Equals("--register-startup", StringComparison.OrdinalIgnoreCase))
             {
-                // Setup's "Start AirPodsUtility when I sign in": register and exit at once, no UI.
+                // Setup's "Start AirPods Utility when I sign in": register and exit at once, no UI.
                 StartupRegistration.SetEnabled(true);
                 return;
             }
@@ -43,7 +43,7 @@ internal static class Program
         RegisteredWaitHandle activationWait = ThreadPool.RegisterWaitForSingleObject(
             activation, static (_, _) => OnActivationRequested(), null, Timeout.Infinite, executeOnlyOnce: false);
 
-        Log.Info("app", $"start AirPodsUtility {Application.ProductVersion} on Windows {Environment.OSVersion.Version} args=[{string.Join(' ', args)}] pid={Environment.ProcessId}");
+        Log.Info("app", $"start AirPods Utility {Application.ProductVersion} on Windows {Environment.OSVersion.Version} args=[{string.Join(' ', args)}] pid={Environment.ProcessId}");
         AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
         AppDomain.CurrentDomain.ProcessExit += static (_, _) => Log.Flush();
         TaskScheduler.UnobservedTaskException += static (_, e) => Log.Error("app", "unobserved task exception", e.Exception);

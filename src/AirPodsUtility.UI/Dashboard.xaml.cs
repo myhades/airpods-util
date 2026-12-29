@@ -54,8 +54,11 @@ public sealed partial class Dashboard : Window
         Rail.Width = Rail.IsPaneOpen ? Rail.OpenPaneLength : Rail.CompactPaneLength;
         Rail.RegisterPropertyChangedCallback(NavigationView.IsPaneOpenProperty, (_, _) => ResizePane());
         Rail.SelectedItem = Rail.MenuItems[0];
-        QuitItem.Click += async (_, _) => await ConfirmQuitAsync();
-        QuitLabel.Visibility = Rail.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
+        Closed += (_, _) => _expanded.Clear();
+        Rail.ItemInvoked += async (_, e) =>
+        {
+            if (e.InvokedItemContainer == QuitItem) await ConfirmQuitAsync();
+        };
         Rail.SelectionChanged += (_, e) =>
         {
             if (e.SelectedItem is not NavigationViewItem { Tag: string page } || page == _page) return;
@@ -64,7 +67,8 @@ public sealed partial class Dashboard : Window
             int oldIndex = PageIndex(_page);
             var restore = _backOffset;
             _backOffset = null;
-            if (restore == null) _history.Push((oldIndex, Scroll.VerticalOffset));
+            if (restore == null) _history.Push((oldIndex, _expanded.Count == 0 ? Scroll.VerticalOffset : 0));
+            _expanded.Clear();
             TitleStrip.IsBackButtonEnabled = _history.Count != 0;
             DismissNotice();
             _page = page;
@@ -125,7 +129,6 @@ public sealed partial class Dashboard : Window
 
     private void ResizePane()
     {
-        QuitLabel.Visibility = Rail.IsPaneOpen ? Visibility.Visible : Visibility.Collapsed;
         double from = Rail.ActualWidth;
         _resize.Stop();
         _resize.Children.Clear();
@@ -179,7 +182,7 @@ public sealed partial class Dashboard : Window
                 var back = FindButton(TitleStrip, "PART_BackButton");
                 if (back == null || Math.Abs(TitleStrip.ActualHeight - 32) > 1 || Math.Abs(back.ActualWidth - 40) > 1)
                     throw new InvalidOperationException($"Unexpected title bar dimensions {TitleStrip.ActualHeight}, {back?.ActualWidth}");
-                Send(new { type = "page", page = _page, back = TitleStrip.IsBackButtonEnabled,
+                Send(new { type = "page", page = _page, expanded = _expanded.Count, back = TitleStrip.IsBackButtonEnabled,
                     notice = Notice.IsOpen && Notice.Visibility == Visibility.Visible, timer = _noticeTimer.IsEnabled, message = Notice.Message });
                 return;
             }
@@ -220,9 +223,10 @@ public sealed partial class Dashboard : Window
                 var rows = (StackPanel)((Border)((Grid)card.Children[1]).Children[0]).Child;
                 var controls = rows.Children.OfType<Grid>().Select(x => (Control)x.Children[1])
                     .ToDictionary(x => AutomationProperties.GetName(x));
-                if (controls["Noise control"].IsEnabled || !controls["Microphone mode"].IsEnabled ||
-                    !controls["Ear detection"].IsEnabled || !controls["Press and hold to cycle"].IsEnabled)
+                if (controls["Listening Mode"].IsEnabled || !controls["Microphone Mode"].IsEnabled ||
+                    !controls["Automatic Ear Detection"].IsEnabled || !controls["Press and Hold AirPods"].IsEnabled)
                     throw new InvalidOperationException("Wrong offline availability");
+                if (header.Children.OfType<Viewbox>().Any()) throw new InvalidOperationException("Stale offline battery");
                 double center = header.TransformToVisual(top).TransformPoint(new(0, header.ActualHeight / 2)).Y;
                 if (Math.Abs(center - top.ActualHeight / 2) > 1) throw new InvalidOperationException("Header not centered");
                 Send(new { type = "offline" });
@@ -242,14 +246,16 @@ public sealed partial class Dashboard : Window
                 var card = Body.Children.OfType<Border>().Select(x => x.Child).OfType<StackPanel>().Single();
                 var header = (Grid)((Grid)card.Children[0]).Children[1];
                 var rows = (StackPanel)((Border)((Grid)card.Children[1]).Children[0]).Child;
-                var picker = (ComboBox)((Grid)rows.Children[0]).Children[1];
+                var actions = (StackPanel)rows.Children.OfType<Grid>().Single().Children[1];
+                var picker = (ComboBox)actions.Children[0];
+                var button = (Button)actions.Children[1];
+                var offset = button.TransformToVisual(picker).TransformPoint(new(0, button.ActualHeight / 2));
+                if (AutomationProperties.GetName(button) != T("Show preview") || offset.X <= picker.ActualWidth ||
+                    Math.Abs(offset.Y - picker.ActualHeight / 2) > 1)
+                    throw new InvalidOperationException("Preview must be beside the position picker");
                 if (picker.Items.Count != 7) throw new InvalidOperationException("Missing overlay positions");
                 picker.SelectedIndex = 0;
                 ((ToggleSwitch)header.Children[1]).IsOn = false;
-                var preview = (Grid)rows.Children[1];
-                var button = (Button)preview.Children[1];
-                if (AutomationProperties.GetName(button) != T("Show preview") || preview.MinHeight != ((Grid)rows.Children[0]).MinHeight)
-                    throw new InvalidOperationException("Preview row is missing its label or has inconsistent height");
                 InvokeButton(button);
                 return;
             }
@@ -263,7 +269,11 @@ public sealed partial class Dashboard : Window
             }
             if (message.B("testQuit"))
             {
-                InvokeButton(QuitItem);
+                var item = (NavigationViewItem)Rail.MenuItems[0];
+                if (QuitItem.SelectsOnInvoked || QuitItem.ActualWidth != item.ActualWidth ||
+                    QuitItem.ActualHeight != item.ActualHeight || QuitItem.ActualHeight == 0)
+                    throw new InvalidOperationException("Unexpected footer navigation layout");
+                _ = ConfirmQuitAsync();
                 return;
             }
             if (message.B("cancelQuit") || message.B("confirmQuit"))
@@ -287,9 +297,10 @@ public sealed partial class Dashboard : Window
                 return;
             }
             if (message["paneOpen"] != null) Rail.IsPaneOpen = message.B("paneOpen");
-            if (message.B("expanded")) _expanded.Add(message.S("page") == "Settings" ? "overlay" : _model.Devices.FirstOrDefault().S("id"));
             Rail.SelectedItem = Rail.MenuItems
                 .OfType<NavigationViewItem>().FirstOrDefault(i => i.Tag.ToString() == message.S("page")) ?? Rail.SelectedItem;
+            if (message.B("expanded") && _page is "Settings" or "Headphones")
+                _expanded.Add(_page == "Settings" ? "overlay" : _model.Devices.FirstOrDefault().S("id"));
             Render();
             return;
         }
@@ -486,7 +497,7 @@ public sealed partial class Dashboard : Window
         ToolTipService.SetToolTip(name, d.S("name"));
         var state = Label(Local("status." + status, status == "elsewhere" ? "Connected to another device" : Words(status)), 13, opacity: .68);
         var charges = Stack(true, 10);
-        if (live || d["batteries"] != null)
+        if (live || (status == "elsewhere" && d["batteries"] != null))
         {
             foreach (string key in d.Values("caps").Contains("singleBattery") ? new[] { "headphone" } : ["left", "right", "case"])
             {
@@ -607,49 +618,63 @@ public sealed partial class Dashboard : Window
             control.Content = Charge(_model.Session?["battery"]?[key], ChargeName(key));
     }
 
-    private string PulseLabel() => _model.Session?["heartRateBpm"] is { } bpm ? $"Heart rate  ·  {bpm} bpm" : "Heart rate";
+    private string PulseLabel() => _model.Session?["heartRateBpm"] is { } bpm
+        ? $"{T("Heart Rate")}  ·  {bpm} bpm" : T("Heart Rate");
 
     private StackPanel Details(JsonObject d, JsonObject? state)
     {
         var rows = Stack(false, 0);
         bool live = state.B("ready");
-        void Add(string title, Control control, bool offline = false)
+        void Add(string title, Control control, bool offline = false, string? subtitle = null)
         {
             if (control is ComboBox or Slider) control.Width = 240;
             if (!live && !offline)
                 control.IsEnabled = false;
-            rows.Children.Add(SettingRow(title, control));
+            rows.Children.Add(SettingRow(title, control, subtitle));
         }
         string id = d.S("id");
         var caps = (state?["caps"] == null ? d : state).Values("caps");
         bool Has(string field) => caps.Contains(field);
         state = live ? state! : d["saved"] as JsonObject ?? new();
         var host = d["host"];
+        bool max = d.S("art") == "max";
+        void Toggle(string name, string title, string? subtitle = null)
+        {
+            if (!Has(name) || (live && state[name] == null)) return;
+            Add(title, Switch(state.B(name), value => Send(new { type = "setToggle", id, name, value })),
+                offline: name is "earDetection" or "allowOff", subtitle: subtitle);
+        }
+
         if (Has("listeningMode"))
         {
             string[] modes = new[] { "off", "transparency", "adaptive", "noiseCancellation" }
                 .Where(m => m switch { "adaptive" => Has("adaptive"), "off" => state["allowOff"] == null || state.B("allowOff"), _ => true }).ToArray();
-            Add("Noise control", Choice(modes, state.S("listeningMode"), mode => Send(new { type = "setListeningMode", mode, id }), m => Local("nc." + m, Words(m))));
-            Add("Press and hold to cycle", StemPicker(d, modes), offline: true);
+            Add("Listening Mode", Choice(modes, state.S("listeningMode"), mode => Send(new { type = "setListeningMode", mode, id }), m => Local("nc." + m, Words(m))));
+            Add(max ? "Listening Mode Button" : "Press and Hold AirPods", StemPicker(d, modes), offline: true);
         }
-        foreach (string name in new[] { "earDetection", "conversationAwareness", "personalizedVolume", "oneBudAnc", "allowOff" })
-            if (Has(name) && (!live || state[name] != null))
-                Add(name == "oneBudAnc" ? "Noise cancellation with one AirPod" : Words(name),
-                    Switch(state.B(name), value => Send(new { type = "setToggle", id, name, value })), offline: name is "earDetection" or "allowOff");
+        Toggle("allowOff", "Off Listening Mode");
+        Toggle("oneBudAnc", "Noise Cancellation with One AirPod");
+        Toggle("conversationAwareness", "Conversation Awareness");
+        if (Has("conversationAwareness")) Add("Lower Media Volume To", Percent(host.N("duckPercent"),
+            value => Send(new { type = "setHostSetting", id, name = "duckPercent", value }), 10, 90), offline: true);
+        Toggle("personalizedVolume", "Personalized Volume");
+        Toggle("earDetection", max ? "Automatic Head Detection" : "Automatic Ear Detection",
+            max ? Local("features.earDescMax", "Pause audio when you take off your AirPods Max.") : null);
+
         if (!Has("noStereoMic") || Has("hdVoice"))
-            Add("Microphone mode", Choice(["standard", "voiceIsolation", "wideSpectrum"], host.S("micMode"),
+            Add("Microphone Mode", Choice(["standard", "voiceIsolation", "wideSpectrum"], host.S("micMode"),
                 value => Send(new { type = "setHostSetting", id, name = "micMode", value }), key => Local("mic." + key, Words(key))), offline: true);
         if (Has("micSide")) Add("Microphone", Choice(["automatic", "left", "right"], state.S("micSide"),
             side => Send(new { type = "setMicSide", side, id }), m => Local("mic." + m, Words(m))), offline: true);
-        if (Has("pressSpeed")) Add("Press speed", Choice(["default", "slower", "slowest"], state.S("pressSpeed"),
+        if (Has("pressSpeed")) Add("Press Speed", Choice(["default", "slower", "slowest"], state.S("pressSpeed"),
             value => Send(new { type = "setPressSpeed", value, id }), m => Local("controls." + m, Words(m))));
-        if (Has("holdDuration")) Add("Hold duration", Choice(["default", "shorter", "shortest"], state.S("holdDuration"),
+        if (Has("holdDuration")) Add("Press and Hold Duration", Choice(["default", "shorter", "shortest"], state.S("holdDuration"),
             value => Send(new { type = "setHoldDuration", value, id }), m => Local("controls." + m, Words(m))));
-        if (Has("toneVolume") && (!live || state["toneVolume"] != null)) Add("Tone volume", Percent(state.N("toneVolume"),
+        if (Has("toneVolume") && (!live || state["toneVolume"] != null)) Add("Tone Volume", Percent(state.N("toneVolume"),
             value => Send(new { type = "setToneVolume", id, value }), 15));
         if (Has("heartRate"))
         {
-            var heart = SettingRow("Heart rate", Switch(state.S("heartRate") is "streaming" or "starting" or "noReading",
+            var heart = SettingRow("Heart Rate", Switch(state.S("heartRate") is "streaming" or "starting" or "noReading",
                 value => Send(new { type = "setHeartRate", id, value })));
             if (live)
             {
@@ -660,17 +685,23 @@ public sealed partial class Dashboard : Window
             rows.Children.Add(heart);
         }
         if (Has("hearingAid") && state.B("hearingAidEnrolled"))
-            Add("Hearing aid", Switch(state.B("hearingAidEnabled"), value => Send(new { type = "setHearingAid", id, value })));
-        foreach (var (name, title) in new[] { ("lowLatency", "Low audio latency"), ("lowLatencyMic", "Low microphone latency"),
-            ("hdVoice", "HD voice"), ("disableHandsFree", "Disable hands-free audio") })
+            Add("Hearing Aid", Switch(state.B("hearingAidEnabled"), value => Send(new { type = "setHearingAid", id, value })));
+        foreach (var (name, title) in new[] { ("lowLatency", "Low Audio Latency"), ("lowLatencyMic", "Low Microphone Latency"),
+            ("hdVoice", "HD Voice"), ("disableHandsFree", "Disable Hands-Free Audio") })
         {
             if (name == "hdVoice" && !Has("hdVoice")) continue;
             var toggle = Switch(host.B(name), value => Send(new { type = "setHostSetting", id, name, value }));
             toggle.IsEnabled = name != "disableHandsFree" || !d.B("handsFreeApplying");
-            Add(title, toggle, offline: true);
+            string? detail = name switch
+            {
+                "disableHandsFree" when Has("noStereoMic") && !host.B("hdVoice") =>
+                    Local("windows.handsFreeNoStereoMic", "The microphone won’t be available with Hands-Free Audio off."),
+                "lowLatencyMic" when Has("hdVoice") && host.B("hdVoice") =>
+                    Local("windows.latencyMicHdNote", "Audio stays in mono and battery life may be shorter."),
+                _ => null
+            };
+            Add(title, toggle, offline: true, subtitle: detail);
         }
-        if (Has("conversationAwareness")) Add("Conversation volume", Percent(host.N("duckPercent"),
-            value => Send(new { type = "setHostSetting", id, name = "duckPercent", value }), 10, 90), offline: true);
         return rows;
     }
 

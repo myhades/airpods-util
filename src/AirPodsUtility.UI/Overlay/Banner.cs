@@ -222,6 +222,13 @@ internal sealed class Banner : Window
         string type = message.S("type");
         if (Capture && type == "testGlass")
         {
+            foreach (string kind in new[] { "connected", "listening", "lowBattery", "disconnected" })
+            {
+                var sample = new JsonObject { ["kind"] = kind, ["pct"] = 8,
+                    ["battery"] = new JsonObject { ["left"] = new JsonObject { ["pct"] = 88 } } };
+                bool ring = StatusHud.Create(sample, false).Children.OfType<ContentControl>().Any(c => c.Content is Grid);
+                if (ring != (kind != "disconnected")) throw new InvalidOperationException($"Unexpected battery ring for {kind}");
+            }
             var bounds = new Windows.Graphics.RectInt32(0, 0, 2560, 1600);
             var work = new Windows.Graphics.RectInt32(180, 0, 2380, 1600);
             string[] anchors = ["topLeft", "topCenter", "topRight", "bottomLeft", "bottomCenter", "bottomRight", "taskbar"];

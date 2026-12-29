@@ -57,9 +57,11 @@ function Save-View($name) {
 }
 $battery = @{left=@{pct=88};right=@{pct=92};case=@{pct=53;charging=$true}}
 $device = @{id="1234567890AB";name="Alex’s AirPods Pro";art="pro";conn="connected"
-    caps=@("adaptive","listeningMode","heartRate","micSide","earDetection","toneVolume","conversationAwareness")
+    caps=@("adaptive","listeningMode","heartRate","micSide","earDetection","toneVolume","conversationAwareness",
+        "allowOff","oneBudAnc","personalizedVolume","pressSpeed","holdDuration")
     saved=@{earDetection=$true;micSide="automatic";listeningMode="transparency";toneVolume=32};host=@{micMode="standard";duckPercent=40};stemModes=@("transparency","noiseCancellation")}
-$state = @{ready=$true;battery=$battery;listeningMode="adaptive";earDetection=$true;heartRate="off";toneVolume=40;micSide="automatic"}
+$state = @{ready=$true;battery=$battery;listeningMode="adaptive";earDetection=$true;heartRate="off";toneVolume=40;
+    allowOff=$true;oneBudAnc=$false;conversationAwareness=$true;personalizedVolume=$true;pressSpeed="default";holdDuration="default";micSide="automatic"}
 $en = (Get-Content "$PSScriptRoot/../src/AirPodsUtility.Host/Assets/locales/en-US.json" -Raw | ConvertFrom-Json -AsHashtable).labels
 $init = @{type="init";theme="dark";labels=$en;lang="en-US";devices=@($device);attached=$device.id;state=$state;hideTray=$true;overlay=$true
     hotkeys=@{items=@(
@@ -154,6 +156,7 @@ foreach ($mode in @("main","notification","playback")) {
                     Start-Sleep -Milliseconds 320
                     Send-Frame @{type="preview";checkPage=$true}
                     $stateReply = Assert-Reply "page"
+                    if ($stateReply.expanded) { throw "Stale expansion on return to $page" }
                     if ($stateReply.notice -or $stateReply.timer) { throw "Stale warning on back navigation" }
                     if ($stateReply.page -ne $page -or $stateReply.back -ne ($page -ne "Headphones")) {
                         throw "Back navigation failed for $page"
@@ -171,21 +174,23 @@ foreach ($mode in @("main","notification","playback")) {
                 Send-Frame @{type="preview";cancelQuit=$true}
                 Assert-Reply "cancelled"
                 Start-Sleep -Milliseconds 300
-                Send-Frame @{type="labels";lang="en-US";labels=@{}}
-                $device.conn = "elsewhere"
+                Send-Frame @{type="labels";lang="en-US";labels=$en}
+                $device.batteries = $battery
+                $device.conn = "notConnected"
                 Send-Frame @{type="devices";devices=@($device);attached=$null}
                 Send-Frame @{type="state";state=$null}
-                Send-Frame @{type="preview";page="Headphones"}
-                Save-View "elsewhere"
+                Send-Frame @{type="preview";page="Headphones";expanded=$true}
+                Save-View "not-connected"
                 Send-Frame @{type="preview";testOffline=$true}
                 Assert-Reply "offline"
                 Send-Frame @{type="preview";showBottom=$true}
                 Save-View "offline-settings"
+                $device.conn = "elsewhere"
                 $device.name = "Alex’s AirPods Pro with a long device name"
                 Send-Frame @{type="devices";devices=@($device);attached=$null}
                 Send-Frame @{type="preview";width=680;page="Headphones"}
                 Save-View "headphones-narrow"
-                Send-Frame @{type="preview";page="Settings"}
+                Send-Frame @{type="preview";page="Settings";expanded=$true}
                 Save-View "settings-narrow"
                 Send-Frame @{type="preview";testQuit=$true}
                 Start-Sleep -Milliseconds 450

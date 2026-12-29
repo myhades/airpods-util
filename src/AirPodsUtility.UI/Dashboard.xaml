@@ -38,15 +38,11 @@
                     <NavigationViewItem Content="Hotkeys" Tag="Hotkeys"><NavigationViewItem.Icon><FontIcon Glyph="&#xE765;"/></NavigationViewItem.Icon></NavigationViewItem>
                     <NavigationViewItem Content="Settings" Tag="Settings"><NavigationViewItem.Icon><FontIcon Glyph="&#xE713;"/></NavigationViewItem.Icon></NavigationViewItem>
                 </NavigationView.MenuItems>
-                <NavigationView.PaneFooter>
-                    <Button x:Name="QuitItem" Style="{StaticResource SubtleButtonStyle}" Margin="4,2,4,6"
-                        Height="36" Padding="0" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left">
-                        <StackPanel Orientation="Horizontal" Spacing="4">
-                            <FontIcon Glyph="&#xE7E8;" Width="38" FontSize="16"/>
-                            <TextBlock x:Name="QuitLabel" Text="Quit" VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </Button>
-                </NavigationView.PaneFooter>
+                <NavigationView.FooterMenuItems>
+                    <NavigationViewItem x:Name="QuitItem" Content="Quit" SelectsOnInvoked="False">
+                        <NavigationViewItem.Icon><FontIcon Glyph="&#xE7E8;"/></NavigationViewItem.Icon>
+                    </NavigationViewItem>
+                </NavigationView.FooterMenuItems>
             </NavigationView>
             <Grid Grid.Column="1" x:Name="PageContent" Padding="24,24,24,0">
                 <Grid.RenderTransform><TranslateTransform x:Name="PageOffset"/></Grid.RenderTransform>
