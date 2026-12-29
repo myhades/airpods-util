@@ -1,6 +1,4 @@
-using Microsoft.UI;
 using Microsoft.UI.Xaml.Automation;
-using Microsoft.UI.Xaml.Shapes;
 using Windows.UI.Text;
 
 namespace AirPodsUtility;
@@ -120,42 +118,5 @@ internal static class Elements
         slider.ValueChanged += (_, _) => { timer.Stop(); timer.Start(); };
         timer.Tick += (_, _) => { timer.Stop(); change((int)slider.Value); };
         return slider;
-    }
-
-    internal static FrameworkElement Charge(JsonNode? cell, string caption)
-    {
-        int pct = cell.N("pct");
-        var ring = new Grid { Width = 54, Height = 54 };
-        ring.Children.Add(new Ellipse { Stroke = new SolidColorBrush(Colors.Gray), Opacity = .28, StrokeThickness = 2.7 });
-        if (pct > 0)
-        {
-            double angle = Math.Min(99.99, pct) * Math.PI / 50;
-            var figure = new PathFigure { StartPoint = new(27, 1.5) };
-            figure.Segments.Add(new ArcSegment { Point = new(27 + Math.Sin(angle) * 25.5, 27 - Math.Cos(angle) * 25.5),
-                Size = new(25.5, 25.5), IsLargeArc = pct > 50, SweepDirection = SweepDirection.Clockwise });
-            var geometry = new PathGeometry();
-            geometry.Figures.Add(figure);
-            ring.Children.Add(new Microsoft.UI.Xaml.Shapes.Path { Data = geometry, StrokeThickness = 2.7,
-                Stroke = new SolidColorBrush(pct > 15 ? Windows.UI.Color.FromArgb(255, 75, 199, 110) : Colors.OrangeRed),
-                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
-        }
-        var text = Label(cell == null ? "–" : $"{pct}%", 13, true);
-        text.HorizontalAlignment = HorizontalAlignment.Center;
-        ring.Children.Add(text);
-        FrameworkElement name;
-        if (caption.Length == 0)
-        {
-            var lid = new Border { Height = 1, VerticalAlignment = VerticalAlignment.Top, Margin = new(0, 3, 0, 0),
-                Background = new SolidColorBrush(Colors.Gray) };
-            name = new Border { Width = 17, Height = 12, CornerRadius = new(4), Child = lid,
-                BorderThickness = new(1.3), BorderBrush = new SolidColorBrush(Colors.Gray) };
-            AutomationProperties.SetName(name, "Charging case");
-        }
-        else name = Label(caption, 12, opacity: .8);
-        var tag = Stack(true, 3, name);
-        tag.Height = 17;
-        tag.HorizontalAlignment = HorizontalAlignment.Center;
-        if (cell.B("charging")) tag.Children.Add(Icon("\uE945", 12));
-        return Stack(false, 5, ring, tag);
     }
 }

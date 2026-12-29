@@ -16,7 +16,6 @@ public sealed partial class Dashboard : Window
     private string _page = "Headphones";
     private readonly Stack<(int Index, double Offset)> _history = new();
     private double? _backOffset;
-    private readonly Dictionary<string, ContentControl> _cells = [];
     private readonly DispatcherTimer _noticeTimer = new() { Interval = TimeSpan.FromSeconds(6) };
 
     public Dashboard()
@@ -214,6 +213,23 @@ public sealed partial class Dashboard : Window
                 Scroll.ChangeView(null, Scroll.ScrollableHeight, null, true);
                 return;
             }
+            if (message.B("testReadings"))
+            {
+                Scroll.UpdateLayout();
+                if (_batteryStrip == null || _connectedLabel == null ||
+                    _batteryStrip.Children.Count != message.N("count") ||
+                    (_batteryStrip.Opacity > .99) != (message.N("count") != 0) ||
+                    (_connectedLabel.Opacity > .5) != (message.N("count") == 0))
+                    throw new InvalidOperationException("Unexpected battery subtitle");
+                foreach (var item in _batteryStrip.Children.OfType<StackPanel>())
+                {
+                    var origin = item.TransformToVisual(_batteryStrip).TransformPoint(new(0, 0));
+                    if (item.Children[1] is not BatteryGlyph || origin.X + item.ActualWidth > _batteryStrip.ActualWidth + 1)
+                        throw new InvalidOperationException("Battery reading does not fit the subtitle");
+                }
+                Send(new { type = "readings" });
+                return;
+            }
             if (message.B("testOffline"))
             {
                 var card = (StackPanel)Body.Children.OfType<Border>().First().Child;
@@ -230,7 +246,7 @@ public sealed partial class Dashboard : Window
                 if (controls["Listening Mode"].IsEnabled || !controls["Microphone Mode"].IsEnabled ||
                     !controls["Automatic Ear Detection"].IsEnabled || !controls["Press and Hold AirPods"].IsEnabled)
                     throw new InvalidOperationException("Wrong offline availability");
-                if (header.Children.OfType<Viewbox>().Any()) throw new InvalidOperationException("Stale offline battery");
+                if (_batteryStrip != null || header.Children.Count != 3) throw new InvalidOperationException("Stale offline battery");
                 double center = header.TransformToVisual(top).TransformPoint(new(0, header.ActualHeight / 2)).Y;
                 if (Math.Abs(center - top.ActualHeight / 2) > 1) throw new InvalidOperationException("Header not centered");
                 Send(new { type = "offline" });
@@ -313,6 +329,17 @@ public sealed partial class Dashboard : Window
             return;
         }
         _model.Update(message);
+        if (type is "init" or "devices")
+        {
+            string id = _model.Attached.S("conn") == "connected" ? Data.S("attached") : "";
+            if (_subtitleId != id)
+            {
+                _subtitleId = id;
+                _connectedAt = Environment.TickCount64;
+                _batteryFadeAt = null;
+                _batteryStrip = null;
+            }
+        }
         if (type is "init" or "labels") Relabel();
         if (type == "init")
         {
@@ -472,7 +499,10 @@ public sealed partial class Dashboard : Window
         if (!_initialized || _recording != null) return;
         if (_pickerOpen) { _renderPending = true; return; }
         _renderPending = false;
-        _cells.Clear();
+        _batteryFade?.Stop();
+        _batteryFade = null;
+        _connectedLabel = null;
+        _batteryStrip = null;
         Body.Children.Clear();
         switch (_page)
         {
@@ -499,20 +529,9 @@ public sealed partial class Dashboard : Window
         string id = d.S("id"), status = d.S("conn");
         bool connected = status == "connected";
         bool live = connected && Data.S("attached") == id;
-        var name = Label(d.S("name"), 18);
+        var name = Label(d.S("name"), 20);
         ToolTipService.SetToolTip(name, d.S("name"));
-        var state = Label(Local("status." + status, status == "elsewhere" ? "Connected to another device" : Words(status)), 13, opacity: .68);
-        var charges = Stack(true, 10);
-        if (live || (status == "elsewhere" && d["batteries"] != null))
-        {
-            foreach (string key in d.Values("caps").Contains("singleBattery") ? new[] { "headphone" } : ["left", "right", "case"])
-            {
-                var cell = new ContentControl();
-                if (live) _cells[key] = cell;
-                else cell.Content = Charge(d["batteries"]?[key], ChargeName(key));
-                charges.Children.Add(cell);
-            }
-        }
+        var state = Label(Local("status." + status, status == "elsewhere" ? "Connected to another device" : Words(status)), 14, opacity: .68);
         string command = status switch
         {
             "connected" => "disconnect", "connecting" or "reconnecting" => "cancel",
@@ -521,32 +540,17 @@ public sealed partial class Dashboard : Window
         var action = ActionButton(Local("home." + command, Words(command)), () => Send(new { type = command, id }));
         action.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
         var illustration = ProductImage(d.S("model"), d.S("art"), 48);
-        var identity = Stack(false, 2, name, state);
+        var identity = Stack(false, 4, name, live ? LiveSubtitle(state) : state);
         illustration.IsHitTestVisible = identity.IsHitTestVisible = false;
         var header = new Grid { ColumnSpacing = 14, VerticalAlignment = VerticalAlignment.Center, Padding = new(0, 7, 0, 7) };
-        foreach (var size in new[] { GridLength.Auto, new GridLength(1, GridUnitType.Star), GridLength.Auto, GridLength.Auto })
-            header.ColumnDefinitions.Add(new() { Width = size });
-        header.RowDefinitions.Add(new() { Height = GridLength.Auto });
-        header.RowDefinitions.Add(new() { Height = GridLength.Auto });
+        header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
+        header.ColumnDefinitions.Add(new());
+        header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
         header.Children.Add(illustration);
         Grid.SetColumn(identity, 1);
         header.Children.Add(identity);
-        Grid.SetColumn(action, 3);
+        Grid.SetColumn(action, 2);
         header.Children.Add(action);
-        if (charges.Children.Count != 0)
-        {
-            var meters = new Viewbox { IsHitTestVisible = false, Height = 60, Child = charges, HorizontalAlignment = HorizontalAlignment.Center };
-            Grid.SetColumn(meters, 2);
-            header.Children.Add(meters);
-            header.SizeChanged += (_, e) =>
-            {
-                bool narrow = e.NewSize.Width < 490;
-                Grid.SetColumn(meters, narrow ? 0 : 2);
-                Grid.SetColumnSpan(meters, narrow ? 4 : 1);
-                Grid.SetRow(meters, narrow ? 1 : 0);
-                header.RowSpacing = narrow ? 10 : 0;
-            };
-        }
         header.Margin = new(16, 0, 52, 0);
         Expandable(id, d.S("name"), header, Details(d, live ? _model.Session : null));
     }
@@ -613,15 +617,60 @@ public sealed partial class Dashboard : Window
         Body.Children.Add(Card(Stack(false, 0, top, reveal), 0));
     }
 
-    private static string ChargeName(string key) => key switch
+    // A render rebuilds the controls, but the transition clock belongs to the connection.
+    private string _subtitleId = "";
+    private long _connectedAt;
+    private long? _batteryFadeAt;
+    private BatteryStrip? _batteryStrip;
+    private TextBlock? _connectedLabel;
+    private Storyboard? _batteryFade;
+
+    private Grid LiveSubtitle(TextBlock connected)
     {
-        "left" => "L", "right" => "R", "headphone" => "Battery", _ => ""
-    };
+        _connectedLabel = connected;
+        _batteryStrip = new BatteryStrip { Opacity = 0 };
+        return new Grid { Children = { connected, _batteryStrip } };
+    }
 
     private void UpdateCharges()
     {
-        foreach (var (key, control) in _cells)
-            control.Content = Charge(_model.Session?["battery"]?[key], ChargeName(key));
+        if (_batteryStrip == null || _connectedLabel == null || _subtitleId != Data.S("attached")) return;
+        var cells = _model.Session?["battery"];
+        bool hasReadings = _batteryStrip.Children.Count > 0;
+        _batteryStrip.Children.Clear();
+        foreach (var key in new[] { "left", "right", "case", "headphone" })
+        {
+            var cell = cells?[key];
+            if (cell?["pct"] == null) continue;
+            int pct = cell.N("pct");
+            bool charging = cell.B("charging");
+            string label = key == "headphone" ? Local("battery.max", "Battery") : Local("battery." + key, Words(key));
+            var text = Local("battery.pct", "{pct}%").Replace("{pct}", pct.ToString());
+            var reading = Stack(true, 5, Label(label, opacity: .56), new BatteryGlyph(pct, charging), Label(text));
+            AutomationProperties.SetName(reading, $"{label} {text}" + (charging ? " " + Local("battery.charging", "Charging") : ""));
+            _batteryStrip.Children.Add(reading);
+        }
+        bool show = _batteryStrip.Children.Count > 0;
+        if (hasReadings == show) return;
+        _batteryFade?.Stop();
+        _connectedLabel.Opacity = show ? 0 : .68;
+        _batteryStrip.Opacity = show ? 1 : 0;
+        if (!show || !_uiSettings.AnimationsEnabled) return;
+        long now = Environment.TickCount64;
+        _batteryFadeAt ??= Math.Max(now, _connectedAt + 850);
+        long elapsed = now - _batteryFadeAt.Value;
+        if (elapsed >= 360) return;
+        var fade = new Storyboard();
+        Animate(fade, _connectedLabel, "Opacity", .68, 0, 160);
+        Animate(fade, _batteryStrip, "Opacity", 0, 1, 200);
+        _connectedLabel.Opacity = .68;
+        _batteryStrip.Opacity = 0;
+        var wait = Math.Max(0, -elapsed);
+        fade.Children[0].BeginTime = TimeSpan.FromMilliseconds(wait);
+        fade.Children[1].BeginTime = TimeSpan.FromMilliseconds(wait + 160);
+        _batteryFade = fade;
+        fade.Begin();
+        if (elapsed > 0) fade.Seek(TimeSpan.FromMilliseconds(elapsed));
     }
 
     private StackPanel Details(JsonObject d, JsonObject? state)

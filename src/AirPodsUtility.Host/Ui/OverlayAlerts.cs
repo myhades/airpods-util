@@ -41,10 +41,24 @@ internal sealed class ListeningAlert
 
 internal sealed class LowBatteryAlert
 {
-    private const int Threshold = 10;
-    private bool _buds, _case;
+    private int _buds, _case;
 
-    internal void Reset() => _buds = _case = false;
+    internal void Reset() => _buds = _case = 0;
+
+    // A report may skip a threshold. Announce only the current level, once per band.
+    private static bool Crossed(ref int last, int? percent, bool charging)
+    {
+        if (charging)
+        {
+            last = 0;
+            return false;
+        }
+        if (percent == null) return false;
+        int band = percent switch { <= 5 => 3, <= 10 => 2, <= 20 => 1, _ => 0 };
+        bool crossed = band > last;
+        last = band;
+        return crossed;
+    }
 
     internal (bool Case, int Percent)? Observe(Battery left, Battery right, Battery headphone, Battery box)
     {
@@ -52,15 +66,10 @@ internal sealed class LowBatteryAlert
         static int? Active(Battery b) => b.Status is BatteryStatus.Charging or BatteryStatus.Disconnected ? null : b.Percent;
         int? l = Active(left), r = Active(right);
         int? level = Active(headphone) ?? (l.HasValue && r.HasValue ? Math.Min(l.Value, r.Value) : l ?? r);
-        if (level > Threshold || (level == null && (left.Status == BatteryStatus.Charging ||
-            right.Status == BatteryStatus.Charging || headphone.Status == BatteryStatus.Charging)))
-            _buds = false;
-        if (box.Percent > Threshold || box.Status == BatteryStatus.Charging) _case = false;
-
-        bool budsLow = !_buds && level <= Threshold;
-        bool caseLow = !_case && Active(box) <= Threshold;
-        _buds |= budsLow;
-        _case |= caseLow;
+        bool charging = level == null && (left.Status == BatteryStatus.Charging ||
+            right.Status == BatteryStatus.Charging || headphone.Status == BatteryStatus.Charging);
+        bool budsLow = Crossed(ref _buds, level, charging);
+        bool caseLow = Crossed(ref _case, Active(box), box.Status == BatteryStatus.Charging);
         if (budsLow && (!caseLow || level <= box.Percent)) return (false, level!.Value);
         if (caseLow) return (true, box.Percent!.Value);
         return null;

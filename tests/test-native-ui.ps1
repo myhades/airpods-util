@@ -87,7 +87,16 @@ foreach ($mode in @("main","notification","playback")) {
                 Save-View "headphones"
                 Send-Frame @{type="preview";testDevice=$true}
                 Assert-Reply "device"
+                Send-Frame @{type="preview";testReadings=$true;count=3}
+                Assert-Reply "readings"
+                Send-Frame @{type="battery";battery=@{left=@{pct=69;charging=$true};right=@{pct=67;charging=$true};case=@{pct=60}}}
+                Send-Frame @{type="preview";page="Headphones";expanded=$false}
+                Save-View "headphones-batteries"
+                Send-Frame @{type="preview";testReadings=$true;count=3}
+                Assert-Reply "readings"
                 Send-Frame @{type="battery";battery=@{left=@{pct=16};right=@{pct=76}}}
+                Send-Frame @{type="preview";testReadings=$true;count=2}
+                Assert-Reply "readings"
                 foreach ($page in @("Headphones","Hotkeys","Settings")) {
                     Send-Frame @{type="preview";page=$page;expanded=$true}
                     if ($page -ne "Headphones") {
@@ -175,6 +184,14 @@ foreach ($mode in @("main","notification","playback")) {
                 Assert-Reply "cancelled"
                 Start-Sleep -Milliseconds 300
                 Send-Frame @{type="labels";lang="en-US";labels=$en}
+                Send-Frame @{type="preview";page="Headphones";width=680}
+                Send-Frame @{type="battery";battery=$battery}
+                Save-View "headphones-batteries-narrow"
+                Send-Frame @{type="preview";testReadings=$true;count=3}
+                Assert-Reply "readings"
+                Send-Frame @{type="battery";battery=@{}}
+                Send-Frame @{type="preview";testReadings=$true;count=0}
+                Assert-Reply "readings"
                 $device.batteries = $battery
                 $device.conn = "notConnected"
                 Send-Frame @{type="devices";devices=@($device);attached=$null}

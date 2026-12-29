@@ -41,7 +41,14 @@ static void TestOverlayAlerts()
 
     static Battery Bud(byte pct) => new(pct, BatteryStatus.Discharging);
     var low = new LowBatteryAlert();
-    if (low.Observe(Bud(15), new(8, BatteryStatus.Charging), default, default) != null ||
+    foreach (var (percent, alert) in new (byte, bool)[]
+        { (22, false), (20, true), (20, false), (15, false), (10, true), (7, false), (5, true), (1, false) })
+    {
+        if (low.Observe(Bud(43), Bud(percent), default, default).HasValue != alert)
+            throw new Exception($"Incorrect low battery transition at {percent}%");
+    }
+    low.Reset();
+    if (low.Observe(Bud(15), new(8, BatteryStatus.Charging), default, default) != (false, 15) ||
         low.Observe(Bud(15), Bud(8), default, default) != (false, 8) ||
         low.Observe(Bud(9), Bud(7), default, default) != null ||
         low.Observe(Bud(9), Bud(7), default, Bud(5)) != (true, 5))
@@ -49,6 +56,11 @@ static void TestOverlayAlerts()
     low.Reset();
     if (low.Observe(default, default, Bud(9), default) != (false, 9))
         throw new Exception("AirPods Max low battery failed");
+    if (low.Observe(default, default, default, Bud(20)) != (true, 20) ||
+        low.Observe(default, default, default, Bud(4)) != (true, 4) ||
+        low.Observe(default, default, default, new(5, BatteryStatus.Charging)) != null ||
+        low.Observe(default, default, default, Bud(9)) != (true, 9))
+        throw new Exception("Case charging or skipped battery threshold failed");
     Console.WriteLine("Passed listening alerts across wear transitions and aggregate battery alerts");
 }
 TestOverlayAlerts();
