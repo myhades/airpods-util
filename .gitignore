@@ -1,0 +1,13 @@
+bin/
+obj/
+.build/
+.vs/
+*.user
+x64/
+*.pdb
+dist/
+*.code-workspace
+ignored/
+__pycache__/
+artifacts/overlay-comparison/
+node_modules/

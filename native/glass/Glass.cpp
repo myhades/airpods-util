@@ -1,0 +1,538 @@
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <d3d11_3.h>
+#include <dxgi1_3.h>
+#include <wrl/client.h>
+#include <algorithm>
+#include <memory>
+#include <thread>
+#include <chrono>
+#include <vector>
+#include <mutex>
+#include <cmath>
+#include "Vertex.h"
+#include "Geometry.h"
+#include "Horizontal.h"
+#include "Material.h"
+#include "Pattern.h"
+#include "Compare.h"
+
+using Microsoft::WRL::ComPtr;
+namespace {
+constexpr auto BGRA = DXGI_FORMAT_B8G8R8A8_UNORM;
+
+void check(HRESULT hr) { if (FAILED(hr)) throw hr; }
+
+struct Surface {
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11ShaderResourceView> source;
+    void create(ID3D11Device* device, UINT w, UINT h, DXGI_FORMAT format = BGRA, UINT flags = 0) {
+        D3D11_TEXTURE2D_DESC desc{w,h,1,1,format,{1,0},D3D11_USAGE_DEFAULT,
+            D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE,0,flags};
+        check(device->CreateTexture2D(&desc, nullptr, &texture));
+        check(device->CreateRenderTargetView(texture.Get(), nullptr, &target));
+        check(device->CreateShaderResourceView(texture.Get(), nullptr, &source));
+    }
+};
+
+struct Statistics {
+    UINT acquired{}, skipped{}, draws{}, timed{};
+    double copyUs{}, materialUs{};
+    HRESULT status{};
+    UINT textureBytes{};
+};
+
+// GPU timestamps on the diagnostic path only. Never flush or stall a frame waiting for a query.
+struct Timing {
+    ComPtr<ID3D11Query> disjoint, start, copied, shading, finished;
+    bool pending = false;
+    void init(ID3D11Device* dev) {
+        D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
+        check(dev->CreateQuery(&q,&disjoint));
+        q.Query = D3D11_QUERY_TIMESTAMP;
+        for (auto* item : {start.GetAddressOf(), copied.GetAddressOf(), shading.GetAddressOf(), finished.GetAddressOf()}) check(dev->CreateQuery(&q,item));
+    }
+    void poll(ID3D11DeviceContext* ctx, Statistics& stats) {
+        if (!pending) return;
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT interval{};
+        UINT64 a,b,s,c;
+        auto get = [ctx](ID3D11Query* q, auto& result) {
+            return ctx->GetData(q,&result,sizeof(result),D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
+        };
+        if (!get(disjoint.Get(),interval) || !get(start.Get(),a) || !get(copied.Get(),b) || !get(shading.Get(),s) || !get(finished.Get(),c)) return;
+        pending = false;
+        if (!interval.Disjoint && interval.Frequency && c >= s && b >= a) {
+            stats.timed++;
+            stats.copyUs += double(b-a) * 1e6 / interval.Frequency;
+            stats.materialUs += double(c-s) * 1e6 / interval.Frequency;
+        }
+    }
+};
+
+// UI thread only. The WinUI layout window never reaches the desktop. Present
+// a single, premultiplied BGRA capsule on a borderless per-pixel alpha HWND.
+struct Layer {
+    HWND window{};
+    HDC dc{};
+    HBITMAP bitmap{};
+    HGDIOBJ original{};
+    BYTE* bits{};
+    POINT origin{};
+    int w{},h{};
+    std::vector<BYTE> content, soft, flat, material;
+    float lastScale = -1, lastY = 0, lastFocus = 1;
+    int lastAlpha = -1;
+    bool visible = false;
+
+    ~Layer() {
+        if (window) DestroyWindow(window);
+        if (original) SelectObject(dc,original);
+        if (bitmap) DeleteObject(bitmap);
+        if (dc) DeleteDC(dc);
+    }
+    void init(int x, int y, int width, int height, bool hidden) {
+        w = width; h = height;
+        origin = hidden ? POINT{-16000,-16000} : POINT{x,y};
+        content.resize(4*w*h);
+        flat.resize(4*w*h);
+        material.resize(4*w*h);
+        soft.resize(4*w*h);
+        // No non-client frame, redirection surface, activation, caption or class shadow.
+        window = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW |
+            WS_EX_TRANSPARENT | (hidden ? 0 : WS_EX_TOPMOST),L"STATIC",L"",WS_POPUP,
+            origin.x,origin.y,w,h,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+        if (!window) throw HRESULT(E_FAIL);
+        BITMAPINFO info{};
+        auto& b = info.bmiHeader;
+        b.biSize = sizeof(b); b.biWidth = w; b.biHeight = -h;
+        b.biPlanes = 1; b.biBitCount = 32; b.biCompression = BI_RGB;
+        dc = CreateCompatibleDC(nullptr);
+        if (!dc) throw HRESULT(E_FAIL);
+        bitmap = CreateDIBSection(dc,&info,DIB_RGB_COLORS,reinterpret_cast<void**>(&bits),nullptr,0);
+        if (!bitmap || !bits) throw HRESULT(E_FAIL);
+        original = SelectObject(dc,bitmap);
+        if (!original) throw HRESULT(E_FAIL);
+    }
+
+    void setInk(const BYTE* ink) {
+        memcpy(content.data(),ink,content.size());
+        // Cache a small binomial filter for the brief focus ramp, once per
+        // text change. Artwork and the live material keep their own sharpness.
+        int step = std::max(1,(h+52)/104);
+        int dx = step*4, dy = step*w*4;
+        for (int i=dy+dx;i<4*w*h-dy-dx;++i) {
+            auto row = [&](int p) { return ink[p-dx]+2*ink[p]+ink[p+dx]; };
+            int blur = (row(i-dy)+2*row(i)+row(i+dy)+8)/16;
+            soft[i] = BYTE(blur);
+            // Recover edge contrast lost in the XAML bitmap resampling. Limit
+            // each channel to its local range to avoid halos on additive text.
+            int v = ink[i];
+            int lo = std::min({v,int(ink[i-dx]),int(ink[i+dx]),int(ink[i-dy]),int(ink[i+dy])});
+            int hi = std::max({v,int(ink[i-dx]),int(ink[i+dx]),int(ink[i-dy]),int(ink[i+dy])});
+            content[i] = BYTE(std::clamp(v+(v-blur),lo,hi));
+        }
+    }
+
+    void blend(const BYTE* glass) {
+        memcpy(material.data(),glass,material.size());
+        for (int i=0;i<4*w*h;i+=4) {
+            unsigned remain = 255-content[i+3];
+            for (int c=0;c<4;++c)
+                flat[i+c] = BYTE(std::min(255u, content[i+c]+(glass[i+c]*remain+127)/255));
+        }
+    }
+
+    // Scale ink and the refracting rim, keeping the centre of the lens in
+    // desktop coordinates. Scaling a flattened screenshot drags the scene.
+    void resize(float zoom, float dy, float focus) {
+        if (zoom == 1 && dy == 0) { memcpy(bits,flat.data(),flat.size()); return; }
+        memset(bits,0,flat.size());
+        float contrast = focus*(2-focus);
+        float shade = 1 - .40f*(1-focus);
+        for (int y=0;y<h;++y) {
+            float v = (y+.5f-h*.5f-dy)/zoom+h*.5f-.5f;
+            int y0 = int(floorf(v));
+            if (y0 < -1 || y0 >= h) continue;
+            float b = v-y0;
+            for (int x=0;x<w;++x) {
+                float u = (x+.5f-w*.5f)/zoom+w*.5f-.5f;
+                int x0 = int(floorf(u));
+                if (x0 < -1 || x0 >= w) continue;
+                float a = u-x0;
+                int dst = (y*w+x)*4;
+                int p = (y0*w+x0)*4;
+                if (x0<0 || y0<0 || x0+1>=w || y0+1>=h) {
+                    // The subpixel fringe has no foreground ink.
+                    float coverage = (x0<0 ? a : x0+1>=w ? 1-a : 1) *
+                                     (y0<0 ? b : y0+1>=h ? 1-b : 1);
+                    p = (std::clamp(y0,0,h-1)*w+std::clamp(x0,0,w-1))*4;
+                    for (int c=0;c<4;++c) bits[dst+c] = BYTE(material[p+c]*coverage+.5f);
+                    continue;
+                }
+                auto sample = [&](const BYTE* src, int c) {
+                    auto s = src+p+c;
+                    return (s[0]*(1-a)+s[4]*a)*(1-b)+(s[4*w]*(1-a)+s[4*w+4]*a)*b;
+                };
+                float depth = std::min(std::min(u,w-1-u)*.5f,std::min(v,h-1-v))/h;
+                float anchored = std::clamp((depth-.115f)*9.f,0.f,1.f);
+                bool text = focus < 1 && u > .91f*h && u < w-.91f*h;
+                auto ink = [&](int c) {
+                    float value = sample(content.data(),c);
+                    if (text) value = contrast*(value*focus+sample(soft.data(),c)*(1-focus));
+                    return value;
+                };
+                float remain = 1-ink(3)/255;
+                for (int c=0;c<4;++c) {
+                    float glass = material[dst+c]*anchored+sample(material.data(),c)*(1-anchored);
+                    if (c!=3) glass *= shade;
+                    bits[dst+c] = BYTE(std::min(255.f,ink(c)+glass*remain+.5f));
+                }
+            }
+        }
+    }
+    void present(float zoom, float dy, int alpha, float focus, bool dirty, BYTE* preview) {
+        bool resized = dirty || zoom != lastScale || dy != lastY || focus != lastFocus;
+        if (resized) resize(zoom,dy,focus);
+        if (resized || alpha != lastAlpha) {
+            SIZE size{w,h};
+            POINT zero{};
+            BLENDFUNCTION blendFn{AC_SRC_OVER,0,BYTE(alpha),AC_SRC_ALPHA};
+            if (!UpdateLayeredWindow(window,nullptr,&origin,&size,dc,&zero,0,&blendFn,ULW_ALPHA))
+                throw HRESULT_FROM_WIN32(GetLastError());
+            if (!visible && alpha > 0) {
+                ShowWindow(window,SW_SHOWNOACTIVATE);
+                visible = true;
+            }
+            lastScale = zoom; lastY = dy; lastAlpha = alpha; lastFocus = focus;
+        }
+        if (preview) for (size_t i=0;i<flat.size();++i) preview[i] = BYTE((bits[i]*alpha+127)/255);
+    }
+};
+
+struct Renderer {
+    ComPtr<IDXGIFactory2> factory;
+    ComPtr<IDXGIOutput1> output;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> ctx;
+    Layer layer;
+    ComPtr<ID3D11Texture2D> staging;
+    std::mutex pixels;
+    std::vector<BYTE> background, nextFrame;
+    bool changed = false, synthetic = false;
+    ComPtr<ID3D11VertexShader> vertex;
+    ComPtr<ID3D11PixelShader> geometry, horizontal, material, pattern;
+    ComPtr<ID3D11Buffer> constants;
+    ComPtr<ID3D11SamplerState> sampler;
+    Surface patch, previous, scratch, field, result;
+    ComPtr<ID3D11DeviceContext3> submit;
+    ComPtr<ID3D11PixelShader> compare;
+    ComPtr<ID3D11Query> differences;
+    HANDLE completed{};
+    Timing timings[6];
+    Statistics stats{};
+    bool measure = false;
+    UINT width, height, pw, ph;
+    float scale;
+    RECT crop{};
+    void (__stdcall *notify)() = nullptr;
+    HANDLE stop{}, wake{};
+    UINT refresh = 60;
+    std::thread worker;
+
+    ~Renderer() {
+        shutdown();
+        if (wake) CloseHandle(wake);
+        if (stop) CloseHandle(stop);
+        if (completed) CloseHandle(completed);
+    }
+
+    void shutdown() {
+        if (worker.joinable()) {
+            SetEvent(stop);
+            worker.join();
+        }
+    }
+
+    void selectOutput(RECT rect) {
+        check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
+        ComPtr<IDXGIAdapter1> adapter;
+        DXGI_OUTPUT_DESC desc{};
+        for (UINT i=0; !output; ++i) {
+            check(factory->EnumAdapters1(i, adapter.ReleaseAndGetAddressOf()));
+            for (UINT j=0; ; ++j) {
+                ComPtr<IDXGIOutput> current;
+                HRESULT hr = adapter->EnumOutputs(j,&current);
+                if (hr == DXGI_ERROR_NOT_FOUND) break;
+                check(hr);
+                check(current->GetDesc(&desc));
+                const RECT& r = desc.DesktopCoordinates;
+                if (desc.AttachedToDesktop && rect.left >= r.left && rect.top >= r.top &&
+                        rect.right <= r.right && rect.bottom <= r.bottom) {
+                    check(current.As(&output));
+                    break;
+                }
+            }
+        }
+        const auto& r = desc.DesktopCoordinates;
+        DEVMODEW mode{};
+        mode.dmSize = sizeof(mode);
+        if (EnumDisplaySettingsW(desc.DeviceName, ENUM_CURRENT_SETTINGS, &mode) && mode.dmDisplayFrequency > 1)
+            refresh = std::min<UINT>(mode.dmDisplayFrequency, 120);
+        LONG pad = LONG(16 * scale + .5f);
+        crop = {std::max(r.left,rect.left-pad),std::max(r.top,rect.top-pad),
+            std::min(r.right,rect.right+pad),std::min(r.bottom,rect.bottom+pad)};
+        pw = crop.right-crop.left;
+        ph = crop.bottom-crop.top;
+        D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+        check(D3D11CreateDevice(adapter.Get(),D3D_DRIVER_TYPE_UNKNOWN,nullptr,D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            &level,1,D3D11_SDK_VERSION,&device,nullptr,&ctx));
+        const float data[] = {float(width),float(height),float(pw),float(ph),
+            float(rect.left-crop.left),float(rect.top-crop.top),scale,light ? 1.f : 0.f};
+        D3D11_BUFFER_DESC cb{sizeof(data),D3D11_USAGE_IMMUTABLE,D3D11_BIND_CONSTANT_BUFFER,0,0,0};
+        D3D11_SUBRESOURCE_DATA init{data,0,0};
+        check(device->CreateBuffer(&cb,&init,&constants));
+    }
+
+    bool light;
+    void init(int x, int y, UINT w, UINT h, bool isLight) {
+        if (w < 1 || h < 1 || w > 4096 || h > 1024) throw HRESULT(E_INVALIDARG);
+        width = w; height = h; scale = h / 52.f; light = isLight;
+        selectOutput({x,y,x+LONG(w),y+LONG(h)});
+        check(device->CreateVertexShader(g_Vertex,sizeof(g_Vertex),nullptr,&vertex));
+        check(device->CreatePixelShader(g_Geometry,sizeof(g_Geometry),nullptr,&geometry));
+        check(device->CreatePixelShader(g_Horizontal,sizeof(g_Horizontal),nullptr,&horizontal));
+        check(device->CreatePixelShader(g_Material,sizeof(g_Material),nullptr,&material));
+        check(device->CreatePixelShader(g_Pattern,sizeof(g_Pattern),nullptr,&pattern));
+        D3D11_SAMPLER_DESC sd{};
+        sd.Filter = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+        sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
+        sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
+        check(device->CreateSamplerState(&sd,&sampler));
+        patch.create(device.Get(),pw,ph,BGRA,D3D11_RESOURCE_MISC_GDI_COMPATIBLE);
+        scratch.create(device.Get(),(pw+1)/2,ph);
+        field.create(device.Get(),w,h,DXGI_FORMAT_R16G16B16A16_FLOAT);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(vertex.Get(),nullptr,0);
+        ctx->PSSetConstantBuffers(0,1,constants.GetAddressOf());
+        ctx->PSSetSamplers(0,1,sampler.GetAddressOf());
+        draw(geometry.Get(),field.target.Get(),w,h);
+        stats.textureBytes = 4*(pw*ph + (pw+1)/2*ph + 4*w*h); // patch, blur, RGBA16F field and result + staging
+    }
+
+    void draw(ID3D11PixelShader* shader, ID3D11RenderTargetView* target, UINT w, UINT h,
+              ID3D11ShaderResourceView* a=nullptr, ID3D11ShaderResourceView* b=nullptr,
+              ID3D11ShaderResourceView* c=nullptr) {
+        D3D11_VIEWPORT viewport{0,0,float(w),float(h),0,1};
+        ctx->RSSetViewports(1,&viewport);
+        ctx->OMSetRenderTargets(1,&target,nullptr);
+        ctx->PSSetShader(shader,nullptr,0);
+        ID3D11ShaderResourceView* sources[]{a,b,c};
+        ctx->PSSetShaderResources(0,3,sources);
+        ctx->Draw(3,0);
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        ID3D11ShaderResourceView* none[]{nullptr,nullptr,nullptr};
+        ctx->PSSetShaderResources(0,3,none);
+    }
+
+    void render() {
+        draw(horizontal.Get(),scratch.target.Get(),(pw+1)/2,ph,patch.source.Get());
+        draw(material.Get(),result.target.Get(),width,height,scratch.source.Get(),field.source.Get(),patch.source.Get());
+    }
+    // A window-local copy into a GDI-compatible D3D texture. This never starts a
+    // display duplication session and never switches the output presentation mode.
+    void sample() {
+        ComPtr<IDXGISurface1> surface;
+        check(patch.texture.As(&surface));
+        HDC dest{};
+        check(surface->GetDC(TRUE,&dest));
+        HDC screen = GetDC(nullptr);
+        BOOL ok = screen && BitBlt(dest,0,0,pw,ph,screen,crop.left,crop.top,SRCCOPY);
+        if (screen) ReleaseDC(nullptr,screen);
+        check(surface->ReleaseDC(nullptr));
+        if (!ok) throw HRESULT(E_FAIL);
+    }
+
+    bool identical() {
+        // Wait on a GPU event on the capture thread. Never map the desktop or
+        // synchronously read pixels. Only a count crosses back to the CPU.
+        ctx->Begin(differences.Get());
+        draw(compare.Get(),nullptr,pw,ph,patch.source.Get(),previous.source.Get());
+        ctx->End(differences.Get());
+        submit->Flush1(D3D11_CONTEXT_TYPE_ALL,completed);
+        if (WaitForSingleObject(completed,250) != WAIT_OBJECT_0) throw HRESULT(DXGI_ERROR_DEVICE_HUNG);
+        UINT64 count = 0;
+        HRESULT hr = ctx->GetData(differences.Get(),&count,sizeof(count),D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        check(hr);
+        return hr == S_OK && count == 0;
+    }
+
+    void capture() {
+        using namespace std::chrono;
+        unsigned idle = 0;
+        auto next = steady_clock::now();
+        HANDLE events[]{stop, wake};
+        // Pace the small background sample separately from the compositor.
+        // Skip missed deadlines and sleep interruptibly, without changing system timer resolution.
+        while (WaitForSingleObject(stop,0) == WAIT_TIMEOUT) {
+            auto now = steady_clock::now();
+            if (now < next) {
+                LARGE_INTEGER due{};
+                due.QuadPart = -std::max<LONGLONG>(1, duration_cast<nanoseconds>(next-now).count()/100);
+                if (!SetWaitableTimer(wake,&due,0,nullptr,nullptr,FALSE)) throw HRESULT_FROM_WIN32(GetLastError());
+                if (WaitForMultipleObjects(2,events,FALSE,INFINITE) != WAIT_OBJECT_0+1) break;
+                now = steady_clock::now();
+            }
+            auto period = microseconds(1000000 / (idle >= 8 ? 15 : refresh));
+            next += period;
+            if (next <= now) next = now + period;
+            Timing* timer = nullptr;
+            if (measure) {
+                for (auto& sample : timings) sample.poll(ctx.Get(),stats);
+                auto& slot = timings[stats.draws % 6];
+                if (!slot.pending) {
+                    timer = &slot;
+                    ctx->Begin(timer->disjoint.Get());
+                    ctx->End(timer->start.Get());
+                }
+            }
+            sample();
+            stats.acquired++;
+            if (timer) ctx->End(timer->copied.Get());
+            if (stats.draws && identical()) {
+                ++idle;
+                if (timer) ctx->End(timer->disjoint.Get());
+                stats.skipped++;
+                continue;
+            }
+            idle = 0;
+            if (timer) ctx->End(timer->shading.Get());
+            render();
+            std::swap(patch,previous);
+            if (timer) {
+                ctx->End(timer->finished.Get());
+                ctx->End(timer->disjoint.Get());
+                timer->pending = true;
+            }
+            readMaterial();
+            stats.draws++;
+            if (notify) notify();
+        }
+        if (measure) for (auto& sample : timings) sample.poll(ctx.Get(),stats);
+    }
+
+    void run() noexcept {
+        try { capture(); }
+        catch (HRESULT error) { stats.status = error; }
+        catch (...) { stats.status = E_FAIL; }
+    }
+
+    void readMaterial() {
+        // Only the finished local material is copied back for UpdateLayeredWindow.
+        ctx->CopyResource(staging.Get(),result.texture.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(ctx->Map(staging.Get(),0,D3D11_MAP_READ,0,&mapped));
+        for (UINT y=0;y<height;++y)
+            memcpy(nextFrame.data()+y*width*4, static_cast<BYTE*>(mapped.pData)+mapped.RowPitch*y,width*4);
+        ctx->Unmap(staging.Get(),0);
+        std::lock_guard lock(pixels);
+        background.swap(nextFrame);
+        changed = true;
+    }
+
+    void present(const BYTE* foreground, float zoom, float dy, int alpha, float focus, BYTE* preview) {
+        if (foreground) layer.setInk(foreground);
+        bool update;
+        {
+            std::lock_guard lock(pixels);
+            update = changed || foreground;
+            if (update) layer.blend(background.data());
+            changed = false;
+        }
+        layer.present(zoom,dy*scale,alpha,focus,update,synthetic ? preview : nullptr);
+    }
+
+    void attach(int x, int y, bool hidden, int test, bool diagnostics) {
+        layer.init(x,y,int(width),int(height),hidden);
+        synthetic = test != 0;
+        background.resize(width*height*4);
+        nextFrame.resize(background.size());
+        result.create(device.Get(),width,height);
+        D3D11_TEXTURE2D_DESC desc{};
+        result.texture->GetDesc(&desc);
+        desc.BindFlags = 0; desc.Usage = D3D11_USAGE_STAGING; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        check(device->CreateTexture2D(&desc,nullptr,&staging));
+        if (test) {
+            draw(pattern.Get(),patch.target.Get(),pw,ph);
+            if (test == 2) {
+                // A white bar crosses the midpoint in the locality regression test.
+                ComPtr<ID3D11DeviceContext1> context;
+                check(ctx.As(&context));
+                D3D11_RECT bar{LONG(pw/2)-16,0,LONG(pw/2)+16,LONG(ph)};
+                const float white[]{1,1,1,1};
+                context->ClearView(patch.target.Get(),white,&bar,1);
+            }
+        } else {
+            // A neutral capsule remains readable even when the sample is unavailable.
+            float grey = light ? .76f : .19f;
+            float clear[]{grey,grey,grey,1};
+            ctx->ClearRenderTargetView(patch.target.Get(),clear);
+        }
+        render();
+        readMaterial();
+        measure = diagnostics;
+        if (measure) for (auto& sample : timings) sample.init(device.Get());
+        // Even SRCCOPY can include a layered HWND on a composed desktop.
+        // Never feed the last presentation back through the lens.
+        if (!test && !SetWindowDisplayAffinity(layer.window, WDA_EXCLUDEFROMCAPTURE)) {
+            sample(); // One snapshot before the first ShowWindow.
+            render();
+            readMaterial();
+            return;
+        }
+        if (!test) {
+            previous.create(device.Get(),pw,ph,BGRA,D3D11_RESOURCE_MISC_GDI_COMPATIBLE);
+            stats.textureBytes += 4*pw*ph;
+            check(ctx.As(&submit));
+            check(device->CreatePixelShader(g_Compare,sizeof(g_Compare),nullptr,&compare));
+            D3D11_QUERY_DESC query{D3D11_QUERY_OCCLUSION,0};
+            check(device->CreateQuery(&query,&differences));
+            completed = CreateEventW(nullptr,FALSE,FALSE,nullptr);
+            if (!completed) throw HRESULT(E_OUTOFMEMORY);
+            stop = CreateEventW(nullptr,TRUE,FALSE,nullptr);
+            wake = CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
+            if (!wake) wake = CreateWaitableTimerW(nullptr,FALSE,nullptr);
+            if (!stop || !wake) throw HRESULT(E_OUTOFMEMORY);
+            worker = std::thread([this] { run(); });
+        }
+    }
+
+};
+}
+
+extern "C" __declspec(dllexport) HRESULT GlassStart(int x, int y, UINT width, UINT height,
+        int light, int hidden, int test, int measure, void (__stdcall *notify)(), Renderer** instance) noexcept {
+    try {
+        auto glass = std::make_unique<Renderer>();
+        glass->init(x,y,width,height,light!=0);
+        glass->notify = notify;
+        glass->attach(x,y,hidden!=0,test,measure!=0);
+        *instance = glass.release();
+        return S_OK;
+    } catch (HRESULT hr) { return hr; } catch (...) { return E_FAIL; }
+}
+
+extern "C" __declspec(dllexport) void GlassStop(Renderer* glass, Statistics* stats) noexcept {
+    glass->shutdown();
+    *stats = glass->stats;
+    delete glass;
+}
+
+extern "C" __declspec(dllexport) HRESULT GlassPresent(Renderer* glass, const BYTE* foreground,
+        float scale, float y, int alpha, float focus, BYTE* preview) noexcept {
+    try {
+        glass->present(foreground,scale,y,alpha,focus,preview);
+        return S_OK;
+    } catch (HRESULT hr) { return hr; } catch (...) { return E_FAIL; }
+}

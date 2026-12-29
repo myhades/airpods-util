@@ -1,0 +1,41 @@
+<UserControl x:Class="AirPodsUtility.HudBuds"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <UserControl.Resources>
+        <DataTemplate x:Key="Side">
+            <Canvas Width="12.4" Height="14.8">
+                <Path Data="M7.4,5.3 L12.4,13.3 Q12.7,14.1 10.3,14.7 L4.5,6.6 Z" Stroke="#949BA4" StrokeThickness="0.18">
+                    <Path.Fill>
+                        <LinearGradientBrush StartPoint="0.28,0.64" EndPoint="0.65,0.45">
+                            <GradientStop Color="#B7BAC0" Offset="0"/>
+                            <GradientStop Color="White" Offset="0.5"/>
+                            <GradientStop Color="#BDC1C6" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Path.Fill>
+                </Path>
+                <Path Data="M10.2,14.2 L11.55,13.55" Stroke="#79828B" StrokeThickness="0.45"/>
+                <Path Data="M9.8,2 C7,-1 0,-0.5 0.3,4 C0.6,8.5 6,8.9 9.4,7 Z" Stroke="#B8BEC4" StrokeThickness="0.18">
+                    <Path.Fill>
+                        <LinearGradientBrush StartPoint="0.4,0" EndPoint="0.6,1">
+                            <GradientStop Color="White" Offset="0.16"/>
+                            <GradientStop Color="#F5F6F9" Offset="0.4"/>
+                            <GradientStop Color="#BABFC6" Offset="0.85"/>
+                            <GradientStop Color="#EBECEE" Offset="1"/>
+                        </LinearGradientBrush>
+                    </Path.Fill>
+                </Path>
+                <Ellipse Width="3.1" Height="1.5" Canvas.Left="2" Canvas.Top="2.6" Fill="#27282E"/>
+                <Ellipse Width="5.2" Height="7.5" Canvas.Left="7.1" Canvas.Top="0.8" Fill="#F0F1F4" Stroke="#CED1D6" StrokeThickness="0.4"/>
+                <Ellipse Width="1.5" Height="3.65" Canvas.Left="10.2" Canvas.Top="2.6" Fill="#42464B"/>
+            </Canvas>
+        </DataTemplate>
+    </UserControl.Resources>
+    <Viewbox>
+        <Canvas Width="20" Height="25">
+            <ContentControl Content="L" ContentTemplate="{StaticResource Side}" RenderTransformOrigin="0.5,0.5">
+                <ContentControl.RenderTransform><ScaleTransform ScaleX="-1"/></ContentControl.RenderTransform>
+            </ContentControl>
+            <ContentControl Content="R" ContentTemplate="{StaticResource Side}" Canvas.Left="7.6" Canvas.Top="10.2"/>
+        </Canvas>
+    </Viewbox>
+</UserControl>

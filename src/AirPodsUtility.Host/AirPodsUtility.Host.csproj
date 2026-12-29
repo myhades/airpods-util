@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>airpods-util</AssemblyName>
+    <RootNamespace>AirPodsUtility.Host</RootNamespace>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Product>AirPods Utility</Product>
+    <AssemblyTitle>AirPods Utility</AssemblyTitle>
+    <ApplicationIcon>Assets\AirPodsUtility.ico</ApplicationIcon>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <!-- DPI awareness is declared in app.manifest (process-wide, before any code) and also set via SetHighDpiMode. -->
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
+    <PublishReferencesDocumentationFiles>false</PublishReferencesDocumentationFiles>
+  </PropertyGroup>
+
+
+  <ItemGroup>
+    <Compile Include="../Shared/Models.cs" Link="Shared/Models.cs" />
+    <InternalsVisibleTo Include="NativeSmoke" />
+    <Content Include="..\..\.build\native\bin\*.dll" Exclude="..\..\.build\native\bin\deepfilter.dll;..\..\.build\native\bin\webrtc_apm.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Mic mode models, downloaded (native\fetch-models.ps1) -->
+    <Content Include="..\..\.build\native\bin\models\dpdfnet2_48khz_hr.onnx" Link="models\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\.build\native\bin\models\fevd_gtcrn_spec.onnx" Link="models\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\LICENSE" Link="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\licenses\THIRD-PARTY-NOTICES.txt;..\..\licenses\PROVENANCE.txt" Link="licenses\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\locales\*.json" Link="locales\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

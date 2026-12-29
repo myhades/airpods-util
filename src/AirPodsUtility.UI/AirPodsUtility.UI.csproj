@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <RootNamespace>AirPodsUtility</RootNamespace>
+    <AssemblyName>AirPodsUtility</AssemblyName>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Product>AirPods Utility</Product>
+    <AssemblyTitle>AirPods Utility</AssemblyTitle>
+    <ApplicationIcon>../AirPodsUtility.Host/Assets/AirPodsUtility.ico</ApplicationIcon>
+    <Platforms>x64</Platforms>
+    <WindowsAppSdkDeploymentManagerInitialize>false</WindowsAppSdkDeploymentManagerInitialize>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="Artwork/*.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Fonts/SF-Pro-Display-Regular.otf;Fonts/SF-Pro-Display-Semibold.otf" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
+  </ItemGroup>
+  <PropertyGroup>
+    <GlassDir>$(MSBuildProjectDirectory)\obj\glass\$(Configuration)</GlassDir>
+    <GlassSource>$(MSBuildProjectDirectory)\..\StatusGlass</GlassSource>
+  </PropertyGroup>
+  <ItemGroup>
+    <Content Include="$(GlassDir)\StatusGlass.dll" Link="StatusGlass.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="BuildStatusGlass" BeforeTargets="PrepareForBuild"
+          Inputs="$(GlassSource)\Glass.cpp;$(GlassSource)\Glass.hlsl;$(GlassSource)\build.ps1"
+          Outputs="$(GlassDir)\StatusGlass.dll">
+    <Exec Command="pwsh -NoLogo -NoProfile -File &quot;$(GlassSource)\build.ps1&quot; -OutDir &quot;$(GlassDir)&quot;" />
+  </Target>
+  <Target Name="PublishWinUIResources" AfterTargets="Publish">
+    <ItemGroup>
+      <NativeAssets Include="$(TargetDir)*.xbf;$(TargetDir)$(AssemblyName).pri" />
+    </ItemGroup>
+    <Copy SourceFiles="@(NativeAssets)" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

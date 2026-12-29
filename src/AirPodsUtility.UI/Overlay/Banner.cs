@@ -1,0 +1,334 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices.WindowsRuntime;
+using Microsoft.UI.Windowing;
+using Microsoft.UI.Xaml.Media.Imaging;
+using static AirPodsUtility.App;
+
+namespace AirPodsUtility;
+
+// WinUI only lays out the foreground off screen. A separate layered window owns
+// every visible pixel, including the transparent corners and the fade envelope.
+internal sealed class Banner : Window
+{
+    private readonly Grid _root = new() { Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent) };
+    private readonly StatusGlass _glass;
+    private readonly DispatcherTimer _deadline = new();
+    private int _queued;
+    private readonly Stopwatch _motion = new();
+    private bool _running, _rendering, _animate;
+    private readonly Windows.UI.ViewManagement.UISettings _settings = new();
+    private JsonObject? _last;
+    private string _position = "topRight";
+    private (int X, int Y, int Width, int Height, bool Light)? _key;
+    private int _revision;
+    private bool _closed, _play, _ready, _holdOnly;
+    private bool _fromBottom;
+    private double _scale = 1, _dy, _opacity;
+    // A listening-mode change starts to dismiss at four seconds. Keep the
+    // longer connection and battery notifications on their original schedule.
+    private int ExitStart => _last?.S("kind") == "listening" ? 4000 : 8533;
+    private int Lifetime => _animate ? ExitStart + StatusHud.FadeOutMs : Math.Min(ExitStart, 8100);
+    // Wake ahead of the exit so timer granularity cannot skip its first frames.
+    private int ExitWake => ExitStart - 32;
+
+    internal Banner()
+    {
+        var queue = DispatcherQueue;
+        _glass = new StatusGlass(() =>
+        {
+            // The capture thread only signals a new material. Never queue a
+            // backlog, wait on the UI thread, or access XAML from that thread.
+            if (Interlocked.Exchange(ref _queued, 1) != 0) return;
+            queue.TryEnqueue(() =>
+            {
+                Interlocked.Exchange(ref _queued, 0);
+                if (_running && !_rendering) Refresh();
+            });
+        });
+        _deadline.Tick += (_, _) =>
+        {
+            _deadline.Stop();
+            if (_running) Refresh();
+        };
+        Content = _root;
+        AppWindow.IsShownInSwitchers = false;
+        var presenter = (OverlappedPresenter)AppWindow.Presenter;
+        presenter.SetBorderAndTitleBar(false, false);
+        presenter.IsResizable = presenter.IsMaximizable = presenter.IsMinimizable = false;
+        Closed += (_, _) =>
+        {
+            _closed = true;
+            StopClock();
+            _glass.Dispose();
+        };
+    }
+
+    private void StartClock()
+    {
+        if (_running) return;
+        _running = true;
+        Schedule(0);
+    }
+
+    private void StopClock()
+    {
+        if (!_running) return;
+        _running = false;
+        _deadline.Stop();
+        SetRendering(false);
+    }
+
+    private void SetRendering(bool active)
+    {
+        if (_rendering == active) return;
+        _rendering = active;
+        if (active) CompositionTarget.Rendering += OnRendering;
+        else CompositionTarget.Rendering -= OnRendering;
+    }
+
+    private void OnRendering(object? sender, object args)
+    {
+        if (_rendering) Refresh();
+    }
+
+    private void Schedule(double ms)
+    {
+        // Only animate on compositor frames. The deadline wakes a static HUD
+        // for its exit and also bounds its lifetime if rendering is suspended.
+        bool entering = _animate && !_holdOnly && ms < StatusHud.FadeInMs;
+        bool exiting = _animate && ms >= ExitWake;
+        bool active = entering || exiting;
+        if (active == _rendering && _deadline.IsEnabled) return;
+        SetRendering(active);
+        double until = !_animate || exiting ? Lifetime : ExitWake;
+        _deadline.Stop();
+        _deadline.Interval = TimeSpan.FromMilliseconds(Math.Max(1, until - ms));
+        _deadline.Start();
+    }
+
+    private void Refresh()
+    {
+        try { Tick(); }
+        catch (System.Runtime.InteropServices.COMException e)
+        {
+            Send(new { type = "error", error = e.ToString() });
+            Finish();
+        }
+    }
+
+    private readonly List<double> _entryFrames = [], _exitFrames = [];
+    private void Frame(double ms, bool exit, byte[]? foreground = null)
+    {
+        (_scale, _dy, _opacity) = exit ? StatusHud.ExitAt(ms) : StatusHud.EntryAt(ms);
+        if (_fromBottom) _dy = -_dy;
+        // The text resolves after the artwork, reaching full contrast at ~300 ms.
+        _glass.Focus = exit ? 1 : (float)Math.Clamp((ms - 65) / 235, 0, 1);
+        _glass.Present(foreground, _scale, _dy, _opacity);
+        if (_play && (exit || ms < StatusHud.FadeInMs))
+            (exit ? _exitFrames : _entryFrames).Add(_motion.Elapsed.TotalMilliseconds);
+    }
+
+    // Average premultiplied glyph and vector coverage once when the content
+    // changes. The live desktop and all animation frames stay at native DPI.
+    private static byte[] Resolve(byte[] source, int sw, int sh, int width, int height, bool light)
+    {
+        // RenderAsync takes whole DIPs. At fractional scale factors its output
+        // can differ by one pixel, so use the actual sample footprint.
+        var result = new byte[width * height * 4];
+        double sx = (double)sw / width, sy = (double)sh / height;
+        for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+            double left = x * sx, right = left + sx, top = y * sy, bottom = top + sy;
+            double b = 0, g = 0, r = 0, a = 0;
+            for (int j = (int)top; j < bottom && j < sh; j++)
+            for (int i = (int)left; i < right && i < sw; i++)
+            {
+                int p = (j * sw + i) * 4;
+                if (source[p + 3] == 0) continue;
+                double weight = (Math.Min(i + 1, right) - Math.Max(i, left)) *
+                    (Math.Min(j + 1, bottom) - Math.Max(j, top)) / (sx * sy);
+                b += weight * source[p];
+                g += weight * source[p + 1];
+                r += weight * source[p + 2];
+                a += weight * source[p + 3];
+            }
+            // In dark mode the subtitle, gauge text and track add 77 / 38
+            // levels to the local glass. Zero attenuation gives additive
+            // coverage in Layer.blend. Keep normal alpha on the coloured arc.
+            bool secondary = y >= height / 2 && x > height * .92 && x < width - height * .92;
+            if (!light && (secondary || x >= width - height * .92) && r == g && g == b)
+                a = 0;
+            int dst = (y * width + x) * 4;
+            result[dst] = (byte)Math.Round(b);
+            result[dst + 1] = (byte)Math.Round(g);
+            result[dst + 2] = (byte)Math.Round(r);
+            result[dst + 3] = (byte)Math.Round(a);
+        }
+        return result;
+    }
+
+    private void Tick()
+    {
+        double ms = _motion.Elapsed.TotalMilliseconds;
+        if (ms >= Lifetime)
+        {
+            Frame(StatusHud.FadeOutMs, true);
+            Finish();
+            return;
+        }
+        if (ms >= ExitStart) Frame(ms - ExitStart, true);
+        else Frame(!_animate || _holdOnly ? StatusHud.FadeInMs : ms, false);
+        Schedule(ms);
+    }
+
+    private void Finish()
+    {
+        StopClock();
+        if (_play)
+        {
+            var intervals = _entryFrames.Zip(_entryFrames.Skip(1), (a, b) => b - a)
+                .Concat(_exitFrames.Zip(_exitFrames.Skip(1), (a, b) => b - a)).Order().ToArray();
+            Send(new { type = "motionComplete", elapsed = _motion.ElapsedMilliseconds,
+                entry = _entryFrames.Count, exit = _exitFrames.Count,
+                medianMs = intervals.ElementAtOrDefault(intervals.Length / 2),
+                p95Ms = intervals.ElementAtOrDefault(intervals.Length * 95 / 100) });
+            _entryFrames.Clear();
+            _exitFrames.Clear();
+        }
+        _motion.Reset();
+        ++_revision;
+        _ready = _holdOnly = _play = false;
+        _last = null;
+        _key = null;
+        _root.Children.Clear();
+        _glass.Dispose();
+    }
+
+    internal (int, int, byte[]) Snapshot()
+    {
+        var key = _key ?? throw new InvalidOperationException("No status layer");
+        var pixels = new byte[key.Width * key.Height * 4];
+        _glass.Present(null, _scale, _dy, _opacity, pixels);
+        int lastRow = (key.Height - 1) * key.Width * 4;
+        if (pixels[3] != 0 || pixels[key.Width * 4 - 1] != 0 || pixels[lastRow + 3] != 0 || pixels[^1] != 0 ||
+            (_opacity == 0 && pixels.Any(p => p != 0)))
+            throw new InvalidOperationException("Status layer leaked color outside the capsule");
+        return (key.Width, key.Height, pixels);
+    }
+
+    internal async void Receive(JsonObject message)
+    {
+        string type = message.S("type");
+        if (Capture && type == "testGlass")
+        {
+            var bounds = new Windows.Graphics.RectInt32(0, 0, 2560, 1600);
+            var work = new Windows.Graphics.RectInt32(180, 0, 2380, 1600);
+            string[] anchors = ["topLeft", "topCenter", "topRight", "bottomLeft", "bottomCenter", "bottomRight", "taskbar"];
+            var points = anchors.Select(a => StatusHud.Position(a, bounds, work, 470, 104, 2)).ToArray();
+            if (points.Distinct().Count() != 6 || points[6] != points[3] || points[1].X != 1135 ||
+                points.Any(p => p.X < 180 || p.X + 470 > 2560 || p.Y < 0 || p.Y + 104 > 1600))
+                throw new InvalidOperationException("Bad work-area alignment");
+            var entry = StatusHud.EntryAt(100);
+            if (StatusHud.EntryAt(0).Alpha != 0 || Math.Abs(StatusHud.EntryAt(0).Y + 3.6) > .001 ||
+                entry.Scale is < .93 or > .94 || entry.Alpha is < .26 or > .30 ||
+                entry.Y is <= -3.6 or >= 0 || StatusHud.ExitAt(StatusHud.FadeOutMs).Alpha != 0 ||
+                StatusHud.EntryAt(StatusHud.FadeInMs) != (1, 0, 1))
+                throw new InvalidOperationException("Bad directional entrance");
+            using var test = new StatusGlass();
+            test.Start(40, 40, 470, 104, true);
+            var pixels = new byte[470 * 104 * 4];
+            foreach (double alpha in new[] { 1, .5, 0 })
+            {
+                test.Present(null, 1, 0, alpha, pixels);
+                if (pixels[3] != 0 || pixels[^1] != 0 || pixels[(52 * 470 + 235) * 4 + 3] != Math.Round(alpha * 255) ||
+                    (alpha == 0 && pixels.Any(p => p != 0))) throw new InvalidOperationException("Invalid layer alpha");
+            }
+            test.Present(null, 1, 0, 1, pixels);
+            using var crossing = new StatusGlass();
+            crossing.Start(40, 40, 470, 104, true, testBar: true);
+            var moved = new byte[pixels.Length];
+            crossing.Present(null, 1, 0, 1, moved);
+            int middle = (52 * 470 + 235) * 4;
+            if (pixels.AsSpan(middle, 3).SequenceEqual(moved.AsSpan(middle, 3)))
+                throw new InvalidOperationException("Moving background did not reach the lens");
+            for (int row = 16; row < 88; ++row)
+            {
+                int start = (row * 470 + 40) * 4;
+                if (!pixels.AsSpan(start, 80 * 4).SequenceEqual(moved.AsSpan(start, 80 * 4)))
+                    throw new InvalidOperationException("Centre movement changed a stationary part of the glass");
+            }
+            Send(new { type = "glass" });
+            return;
+        }
+        if (StatusGlass.Measure && type == "stopMeasure") { Finish(); return; }
+        if (Capture && type == "previewMotion")
+        {
+            Frame(message.N("ms"), message.B("exit"));
+            return;
+        }
+        if (type == "battery")
+        {
+            if (_last == null || _last.S("id") != message.S("id") || _last.S("kind") is "lowBattery" or "disconnected") return;
+            _last["battery"] = message["battery"]?.DeepClone();
+        }
+        else if (type == "status")
+        {
+            if (message.S("kind") is not ("connected" or "disconnected" or "lowBattery" or "listening")) return;
+            _last = message;
+            _play = Capture && message.B("play");
+        }
+        else if (type is not ("display" or "prefs")) return;
+        if (_last == null || _closed) return;
+        int revision = ++_revision;
+        if (message["position"] != null) _position = message.S("position");
+        if (message["theme"] != null) _root.RequestedTheme = Theme(message.S("theme"));
+        bool light = _root.RequestedTheme == ElementTheme.Light ||
+            (_root.RequestedTheme == ElementTheme.Default && Application.Current.RequestedTheme == ApplicationTheme.Light);
+        var area = DisplayArea.Primary;
+        double scale = Scale(this);
+        int width = (int)Math.Round(StatusHud.Width * scale), height = (int)Math.Round(StatusHud.Height * scale);
+        var (x, y) = StatusHud.Position(_position, area.OuterBounds, area.WorkArea, width, height, scale);
+        _fromBottom = y > area.WorkArea.Y + area.WorkArea.Height / 2;
+        if (type == "status" && _ready) StopClock();
+        _root.Width = width / scale;
+        _root.Height = height / scale;
+        AppWindow.ResizeClient(new(width, height));
+        AppWindow.Move(new(-16000, -16000));
+        _root.Children.Clear();
+        _root.Children.Add(StatusHud.Create(_last, light));
+        if (!_ready) AppWindow.Show(false);
+        _root.UpdateLayout();
+        var bitmap = new RenderTargetBitmap();
+        try
+        {
+            await bitmap.RenderAsync(_root, (int)Math.Round(width * 3 / scale), (int)Math.Round(height * 3 / scale));
+            var buffer = await bitmap.GetPixelsAsync();
+            if (_closed || revision != _revision) return;
+            var ink = Resolve(buffer.ToArray(), bitmap.PixelWidth, bitmap.PixelHeight, width, height, light);
+            if (_key != (x, y, width, height, light))
+            {
+                _glass.Dispose();
+                _glass.Start(x, y, width, height, light);
+                _key = (x, y, width, height, light);
+            }
+            if (!_ready || type == "status" || !_running)
+            {
+                _holdOnly = _ready && !Capture && !_last.B("preview");
+                _animate = Capture ? _play : _settings.AnimationsEnabled;
+                _motion.Restart();
+                Frame(_animate && !_holdOnly ? 0 : StatusHud.FadeInMs, false, ink);
+            }
+            else _glass.Present(ink, _scale, _dy, _opacity);
+            _ready = true;
+            if (!Capture || _play || StatusGlass.Measure) StartClock();
+            if (StatusGlass.Measure) Send(new { type = "running", x, y, width, height });
+        }
+        catch (Exception e)
+        {
+            if (_closed || revision != _revision) return;
+            Send(new { type = "error", error = e.ToString() });
+            Finish();
+        }
+    }
+}

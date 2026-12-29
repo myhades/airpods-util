@@ -1,0 +1,388 @@
+// HD voice downlink: capture the paired device's playback as mono 48 kHz audio.
+#include <windows.h>
+#include <mmreg.h>
+#include <mmdeviceapi.h>
+#include <audioclient.h>
+#include <ks.h>
+#include <ksmedia.h>
+#include <devicetopology.h>
+#include <initguid.h>
+#include <devpkey.h>
+#include <functiondiscoverykeys_devpkey.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include <winrt/base.h>
+
+#include "internal.h"
+#include "airpods_native.h"
+
+namespace {
+
+struct CoTaskMemFreer {
+    void operator()(void* memory) const noexcept { CoTaskMemFree(memory); }
+};
+using MixFormat = std::unique_ptr<WAVEFORMATEX, CoTaskMemFreer>;
+
+struct Format {
+    uint32_t channels = 0;
+    uint32_t rate = 0;
+    uint32_t mask = 0; // SPEAKER_* positions, 0 = unknown
+    uint32_t bits = 0;
+    bool isFloat = false;
+};
+
+// Float32, or 16/32-bit integer PCM (24 bits in a 32-bit container reads as 32); false for anything else.
+bool parse_format(WAVEFORMATEX const* format, Format& out)
+{
+    bool isFloat = format->wFormatTag == WAVE_FORMAT_IEEE_FLOAT;
+    bool isPcm = format->wFormatTag == WAVE_FORMAT_PCM;
+    out.mask = 0;
+    if (format->wFormatTag == WAVE_FORMAT_EXTENSIBLE &&
+        size_t{ format->cbSize } >= sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX)) {
+        auto const* const extensible = reinterpret_cast<WAVEFORMATEXTENSIBLE const*>(format);
+        isFloat = extensible->SubFormat == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+        isPcm = extensible->SubFormat == KSDATAFORMAT_SUBTYPE_PCM;
+        out.mask = extensible->dwChannelMask;
+    }
+    out.channels = format->nChannels;
+    out.rate = format->nSamplesPerSec;
+    out.bits = format->wBitsPerSample;
+    out.isFloat = isFloat;
+    return out.channels > 0 && out.rate > 0 && uint32_t{ format->nBlockAlign } == out.channels * out.bits / 8 &&
+        (isFloat ? out.bits == 32 : isPcm && (out.bits == 16 || out.bits == 32));
+}
+
+float read_sample(BYTE const* data, size_t index, Format const& format)
+{
+    if (format.isFloat) {
+        return reinterpret_cast<float const*>(data)[index];
+    }
+    if (format.bits == 16) {
+        return reinterpret_cast<int16_t const*>(data)[index] * (1.0f / 32768);
+    }
+    return static_cast<float>(reinterpret_cast<int32_t const*>(data)[index] * (1.0 / 2147483648.0));
+}
+
+winrt::handle make_event()
+{
+    winrt::handle event{ CreateEventW(nullptr, FALSE, FALSE, nullptr) };
+    if (!event) {
+        winrt::throw_last_error();
+    }
+    return event;
+}
+
+// A fresh client per attempt: one whose Initialize failed may not take another.
+winrt::com_ptr<IAudioClient> activate(IMMDevice* device)
+{
+    winrt::com_ptr<IAudioClient> client;
+    winrt::check_hresult(device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, client.put_void()));
+    return client;
+}
+
+MixFormat mix_format(IAudioClient* client)
+{
+    WAVEFORMATEX* format = nullptr;
+    winrt::check_hresult(client->GetMixFormat(&format));
+    return MixFormat(format);
+}
+
+// IAudioClient3 shared stream at the engine's minimum period for this format; returns that period in frames, or 0
+// when IAudioClient3 is missing or refuses (e.g. another stream holds the engine at a different period).
+uint32_t init_low_latency(winrt::com_ptr<IAudioClient> const& client, DWORD flags, WAVEFORMATEX const* format)
+{
+    auto const client3 = client.try_as<IAudioClient3>();
+    UINT32 defaultPeriod = 0;
+    UINT32 fundamentalPeriod = 0;
+    UINT32 minPeriod = 0;
+    UINT32 maxPeriod = 0;
+    if (!client3 ||
+        FAILED(client3->GetSharedModeEnginePeriod(format, &defaultPeriod, &fundamentalPeriod, &minPeriod, &maxPeriod)) ||
+        FAILED(client3->InitializeSharedAudioStream(flags, minPeriod, format, nullptr))) {
+        return 0;
+    }
+    return minPeriod;
+}
+
+// Legacy shared stream with the smallest buffer the engine allows; period = the engine period in this format's frames.
+HRESULT init_legacy(IAudioClient* client, DWORD flags, WAVEFORMATEX const* format, uint32_t& period)
+{
+    HRESULT hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 0, 0, format, nullptr);
+    REFERENCE_TIME devicePeriod = 0;
+    if (SUCCEEDED(hr)) {
+        hr = client->GetDevicePeriod(&devicePeriod, nullptr);
+    }
+    period = static_cast<uint32_t>((devicePeriod * format->nSamplesPerSec + 5'000'000) / 10'000'000);
+    return hr;
+}
+
+bool container_of(IPropertyStore* properties, GUID& containerId)
+{
+    PROPVARIANT value;
+    PropVariantInit(&value);
+    bool const found = SUCCEEDED(properties->GetValue(PKEY_Device_ContainerId, &value)) && value.vt == VT_CLSID;
+    if (found) {
+        containerId = *value.puuid;
+    }
+    PropVariantClear(&value);
+    return found;
+}
+
+// The endpoint's KS filter (its device interface path, lowercase), or empty when it has none (not present).
+std::wstring filter_of(IMMDevice* endpoint)
+{
+    winrt::com_ptr<IDeviceTopology> topology;
+    winrt::com_ptr<IConnector> connector;
+    wchar_t* filterId = nullptr;
+    if (FAILED(endpoint->Activate(__uuidof(IDeviceTopology), CLSCTX_ALL, nullptr, topology.put_void())) ||
+        FAILED(topology->GetConnector(0, connector.put())) || FAILED(connector->GetDeviceIdConnectedTo(&filterId))) {
+        return {};
+    }
+    std::wstring filter = filterId;
+    CoTaskMemFree(filterId);
+    _wcslwr_s(filter.data(), filter.size() + 1);
+    return filter;
+}
+
+// The paired device's ACTIVE endpoint of the render flow whose KS filter is Hands-Free (BTHHFENUM) or A2DP (BTHENUM), or
+// null.
+winrt::com_ptr<IMMDevice> find_pair_endpoint(IMMDeviceEnumerator* enumerator, uint64_t address, bool handsFree)
+{
+    GUID containerId;
+    if (!find_container_id(address, containerId)) {
+        return nullptr;
+    }
+    winrt::com_ptr<IMMDeviceCollection> endpoints;
+    winrt::check_hresult(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, endpoints.put()));
+    UINT count = 0;
+    winrt::check_hresult(endpoints->GetCount(&count));
+    for (UINT i = 0; i < count; ++i) {
+        winrt::com_ptr<IMMDevice> endpoint;
+        winrt::com_ptr<IPropertyStore> properties;
+        GUID endpointContainer;
+        if (FAILED(endpoints->Item(i, endpoint.put())) || FAILED(endpoint->OpenPropertyStore(STGM_READ, properties.put())) ||
+            !container_of(properties.get(), endpointContainer) || endpointContainer != containerId) {
+            continue;
+        }
+        std::wstring const filter = filter_of(endpoint.get());
+        // "bthenum" is no substring of "bthhfenum".
+        if (filter.find(handsFree ? L"\\\\?\\bthhfenum" : L"\\\\?\\bthenum") != std::wstring::npos) {
+            return endpoint;
+        }
+    }
+    return nullptr;
+}
+
+constexpr uint32_t kLoopbackRate = 48000;
+
+// One loopback stream: its packets averaged to mono and, when Windows cannot convert the rate, resampled here
+// (linear). Used by one thread at a time.
+class Loopback {
+public:
+    Loopback() = default;
+    Loopback(Loopback const&) = delete;
+    Loopback& operator=(Loopback const&) = delete;
+    ~Loopback()
+    {
+        if (m_client) {
+            m_client->Stop();
+        }
+    }
+
+    // Throws on failure.
+    void open(uint64_t address)
+    {
+        auto const enumerator = winrt::create_instance<IMMDeviceEnumerator>(__uuidof(MMDeviceEnumerator));
+        winrt::com_ptr<IMMDevice> device = find_pair_endpoint(enumerator.get(), address, false);
+        if (!device) {
+            device = find_pair_endpoint(enumerator.get(), address, true);
+        }
+        if (!device) {
+            winrt::throw_hresult(HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+        }
+        DWORD const flags = AUDCLNT_STREAMFLAGS_EVENTCALLBACK | AUDCLNT_STREAMFLAGS_LOOPBACK;
+        m_client = activate(device.get());
+        MixFormat const mix = mix_format(m_client.get());
+        Format deviceFormat;
+        bool const supported = parse_format(mix.get(), deviceFormat);
+        uint32_t period = 0;
+        if (supported && deviceFormat.rate == kLoopbackRate) {
+            m_format = deviceFormat;
+            period = init_low_latency(m_client, flags, mix.get());
+            if (period == 0) {
+                m_client = activate(device.get());
+                winrt::check_hresult(init_legacy(m_client.get(), flags, mix.get(), period));
+            }
+        } else {
+            // Windows converts to float32 at 48 kHz in the device's channels; else the device's format is read as is.
+            WAVEFORMATEXTENSIBLE wanted{};
+            wanted.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+            wanted.Format.nChannels = mix->nChannels;
+            wanted.Format.nSamplesPerSec = kLoopbackRate;
+            wanted.Format.wBitsPerSample = 32;
+            wanted.Format.nBlockAlign = static_cast<WORD>(mix->nChannels * sizeof(float));
+            wanted.Format.nAvgBytesPerSec = kLoopbackRate * wanted.Format.nBlockAlign;
+            wanted.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+            wanted.Samples.wValidBitsPerSample = 32;
+            wanted.dwChannelMask = supported ? deviceFormat.mask : 0;
+            wanted.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+            DWORD const convert = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+            m_client = activate(device.get());
+            if (SUCCEEDED(init_legacy(m_client.get(), flags | convert, &wanted.Format, period))) {
+                m_format = { mix->nChannels, kLoopbackRate, wanted.dwChannelMask, 32, true };
+            } else {
+                if (!supported) {
+                    winrt::throw_hresult(AUDCLNT_E_UNSUPPORTED_FORMAT);
+                }
+                m_client = activate(device.get());
+                winrt::check_hresult(init_legacy(m_client.get(), flags, mix.get(), period));
+                m_format = deviceFormat;
+            }
+        }
+        m_event = make_event();
+        winrt::check_hresult(m_client->SetEventHandle(m_event.get()));
+        winrt::check_hresult(m_client->GetService(__uuidof(IAudioCaptureClient), m_capture.put_void()));
+        m_step = static_cast<double>(m_format.rate) / kLoopbackRate;
+        m_period = static_cast<uint32_t>(uint64_t{ period } * kLoopbackRate / m_format.rate);
+        winrt::check_hresult(m_client->Start());
+    }
+
+    uint32_t period() const { return m_period; }
+
+    // Samples written, or a negative HRESULT.
+    int32_t read(float* out, uint32_t capacity, uint32_t timeoutMs)
+    {
+        // The event may still be set for a packet an earlier drain took: 0 only once the timeout really ran out.
+        ULONGLONG const deadline = GetTickCount64() + timeoutMs;
+        while (m_next == m_pending.size()) {
+            HRESULT const hr = drain();
+            if (FAILED(hr)) {
+                return hr;
+            }
+            if (m_next != m_pending.size()) {
+                break;
+            }
+            ULONGLONG const now = GetTickCount64();
+            if (now >= deadline) {
+                return 0;
+            }
+            DWORD const wait = WaitForSingleObject(m_event.get(), static_cast<DWORD>(deadline - now));
+            if (wait == WAIT_FAILED) {
+                return HRESULT_FROM_WIN32(GetLastError());
+            }
+        }
+        size_t const count = std::min<size_t>({ capacity, m_pending.size() - m_next, INT32_MAX });
+        std::copy_n(m_pending.data() + m_next, count, out);
+        m_next += count;
+        if (m_next == m_pending.size()) {
+            m_pending.clear();
+            m_next = 0;
+        }
+        return static_cast<int32_t>(count);
+    }
+
+private:
+    HRESULT drain()
+    {
+        while (true) {
+            UINT32 packet = 0;
+            HRESULT hr = m_capture->GetNextPacketSize(&packet);
+            if (FAILED(hr) || packet == 0) {
+                return hr;
+            }
+            BYTE* data = nullptr;
+            UINT32 frames = 0;
+            DWORD flags = 0;
+            hr = m_capture->GetBuffer(&data, &frames, &flags, nullptr, nullptr);
+            if (FAILED(hr)) {
+                return hr;
+            }
+            push(data, frames, (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0);
+            hr = m_capture->ReleaseBuffer(frames);
+            if (FAILED(hr)) {
+                return hr;
+            }
+        }
+    }
+
+    void push(BYTE const* data, uint32_t frames, bool silent)
+    {
+        uint32_t const channels = m_format.channels;
+        float const scale = 1.0f / static_cast<float>(channels);
+        for (uint32_t f = 0; f < frames; ++f) {
+            float sample = 0;
+            if (!silent) {
+                for (uint32_t c = 0; c < channels; ++c) {
+                    sample += read_sample(data, size_t{ f } * channels + c, m_format);
+                }
+                sample *= scale;
+            }
+            if (m_format.rate == kLoopbackRate) {
+                m_pending.push_back(sample);
+                continue;
+            }
+            // Output points between the previous input sample (0) and this one (1).
+            for (; m_frac < 1; m_frac += m_step) {
+                m_pending.push_back(m_previous + (sample - m_previous) * static_cast<float>(m_frac));
+            }
+            m_frac -= 1;
+            m_previous = sample;
+        }
+    }
+
+    winrt::com_ptr<IAudioClient> m_client;
+    winrt::com_ptr<IAudioCaptureClient> m_capture;
+    winrt::handle m_event;
+    Format m_format;
+    uint32_t m_period = 0;
+    double m_step = 1; // input frames per output sample
+    double m_frac = 0;
+    float m_previous = 0;
+    std::vector<float> m_pending; // mono 48 kHz not yet read, from m_next on
+    size_t m_next = 0;
+};
+
+} // namespace
+
+int32_t __stdcall apu_loopback_open(uint64_t btAddress, void** capture, uint32_t* period)
+{
+    if (!capture || !period) {
+        return E_POINTER;
+    }
+    *capture = nullptr;
+    *period = 0;
+    try {
+        winrt::check_hresult(ensure_mta());
+        auto loopback = std::make_unique<Loopback>();
+        loopback->open(btAddress);
+        *period = loopback->period();
+        *capture = loopback.release();
+        return S_OK;
+    } catch (...) {
+        return winrt::to_hresult();
+    }
+}
+
+int32_t __stdcall apu_loopback_read(void* capture, float* out, uint32_t capacity, uint32_t timeoutMs)
+{
+    if (!capture || (!out && capacity > 0)) {
+        return E_POINTER;
+    }
+    try {
+        return static_cast<Loopback*>(capture)->read(out, capacity, timeoutMs);
+    } catch (...) {
+        return winrt::to_hresult();
+    }
+}
+
+void __stdcall apu_loopback_close(void* capture)
+{
+    delete static_cast<Loopback*>(capture);
+}

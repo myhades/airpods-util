@@ -1,0 +1,27 @@
+LIBRARY airpods_native
+EXPORTS
+    apu_ble_start
+    apu_ble_stop
+    apu_bt_connect_audio
+    apu_bt_disconnect_audio
+    apu_bt_disconnect_handsfree
+    apu_bt_handsfree_mic_in_use
+    apu_media_pause_all
+    apu_media_resume_paused
+    apu_media_forget
+    apu_audio_is_default_output
+    apu_fp_set_ftz_daz
+    apu_loopback_open
+    apu_loopback_read
+    apu_loopback_close
+    apu_jitter_create
+    apu_jitter_reset
+    apu_jitter_push
+    apu_jitter_pull
+    apu_jitter_get_stats
+    apu_lc3_decoder_create
+    apu_lc3_decode
+    apu_lc3_decoder_free
+    apu_lc3_encoder_create
+    apu_lc3_encode
+    apu_lc3_encoder_free
