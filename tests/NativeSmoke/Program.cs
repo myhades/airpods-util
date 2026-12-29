@@ -4,6 +4,55 @@ using AirPodsUtility.Host.Audio;
 using AirPodsUtility.Host.Core;
 using AirPodsUtility.Host.Ui;
 
+static void TestOverlayAlerts()
+{
+    var gate = new ListeningAlert();
+    var state = new DeviceState(0, 0, PodSettings.None) { Status = SessionStatus.Ready };
+    void Wear(byte a, byte b, long time)
+    {
+        Aap.Apply([4, 0, 4, 0, 6, 0, a, b], state);
+        if (state.LastEarChangeMs == 0) throw new Exception("Missing wear transition");
+        state.LastEarChangeMs = time;
+    }
+    bool Change(ListeningMode mode, long time, bool max = false)
+    {
+        Aap.ApplySetting(Aap.Setting(Aap.ListeningModeId, (byte)mode), state);
+        return gate.Observe(state, max, time);
+    }
+
+    const ListeningMode anc = ListeningMode.NoiseCancellation, pass = ListeningMode.Transparency;
+    if (Change(anc, 0) || Change(pass, 1)) throw new Exception("Announced unknown wear state");
+    Wear(0, 0, 10);
+    if (Change(anc, 100) || !Change(pass, 1200) || gate.Take(state, false, 1440) != pass)
+        throw new Exception("Stable two-bud change was lost");
+    if (!Change(anc, 2000)) throw new Exception("Missing pending mode");
+    Wear(4, 0, 2050); // motion after the mode packet, before an out-of-ear report
+    if (gate.Take(state, false, 2240) != null) throw new Exception("Announced automatic removal");
+    Wear(1, 0, 2300);
+    if (Change(pass, 4000)) throw new Exception("Announced one-bud change");
+    Wear(0, 0, 5000);
+    if (Change(anc, 5200) || gate.Observe(state, false, 7000) || gate.Take(state, false, 7300) != null)
+        throw new Exception("Replayed suppressed reinsertion");
+    Wear(0, 2, 8000);
+    if (Change(pass, 9000)) throw new Exception("Announced with a bud in the case");
+    gate.Reset();
+    if (Change(pass, 9200, true) || !Change(anc, 9300, true) || gate.Take(state, true, 9300) != anc)
+        throw new Exception("AirPods Max mode notification failed");
+
+    static Battery Bud(byte pct) => new(pct, BatteryStatus.Discharging);
+    var low = new LowBatteryAlert();
+    if (low.Observe(Bud(15), new(8, BatteryStatus.Charging), default, default) != null ||
+        low.Observe(Bud(15), Bud(8), default, default) != (false, 8) ||
+        low.Observe(Bud(9), Bud(7), default, default) != null ||
+        low.Observe(Bud(9), Bud(7), default, Bud(5)) != (true, 5))
+        throw new Exception("Low battery aggregation failed");
+    low.Reset();
+    if (low.Observe(default, default, Bud(9), default) != (false, 9))
+        throw new Exception("AirPods Max low battery failed");
+    Console.WriteLine("Passed listening alerts across wear transitions and aggregate battery alerts");
+}
+TestOverlayAlerts();
+
 // Use the actual host's pipe, codec, device and microphone presets without starting a radio, service or tray.
 var directory = Path.GetFullPath(args.Single());
 var presets = new[] { "gtcrn-vd", "dpdfnet2+appleInspired", "raw" };

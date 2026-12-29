@@ -217,7 +217,7 @@ foreach ($mode in @("main","notification","playback")) {
                 Save-View "hud-updated"
                 Send-Frame @{type="status";kind="listening";name="AirPods Pro";detail="Transparency";theme="dark";battery=$battery}
                 Save-View "hud-listening"
-                Send-Frame @{type="status";kind="lowBattery";name="AirPods Pro";detail="Left · Low Battery";theme="light";pct=8}
+                Send-Frame @{type="status";kind="lowBattery";name="AirPods Pro";detail="Low Battery";theme="light";pct=8}
                 Save-View "hud-low"
                 Send-Frame @{type="status";kind="disconnected";name="AirPods Pro";detail="Disconnected";theme="dark";battery=$battery}
                 Save-View "hud-disconnected"

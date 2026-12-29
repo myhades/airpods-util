@@ -221,6 +221,11 @@ internal static class Aap
     {
         EarStatus? primary = Ear(p[6], state.PrimaryEar);
         EarStatus? secondary = Ear(p[7], state.SecondaryEar);
+        // Preserve the last stable state for auto-pause, but flag motion for the status overlay.
+        bool moving = p[6] == 0x04 || p[7] == 0x04;
+        if (moving != state.EarInMotion || primary != state.PrimaryEar || secondary != state.SecondaryEar)
+            state.LastEarChangeMs = Environment.TickCount64;
+        state.EarInMotion = moving;
         if (primary == state.PrimaryEar && secondary == state.SecondaryEar)
         {
             return DeviceChange.None;

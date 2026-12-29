@@ -73,7 +73,7 @@ public sealed partial class Dashboard
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(preview, T("Show preview"));
         var row = SettingRow("Position", Stack(true, 8, position, preview));
         row.SizeChanged += (_, e) => position.Width = Math.Clamp(e.NewSize.Width - preview.ActualWidth - 148, 136, 196);
-        Expandable("overlay", T("Status Overlay"), header, Stack(false, 0, row));
+        Expandable("overlay", T("Status Overlay"), header, Stack(false, 0, row), inset: 0);
         Setting("Theme", Choice(["auto", "dark", "light"], Data.S("theme"), theme =>
         {
             Data["theme"] = theme;

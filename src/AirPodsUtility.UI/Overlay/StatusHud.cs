@@ -101,7 +101,7 @@ internal static class StatusHud
         // The protocol reports individual cells. Never use the case level as the earbud reading.
         int? pct = low ?? new[] { "left", "right", "headphone" }.Select(k => cells?[k]?["pct"]?.GetValue<int>()).Min();
         var circle = new Grid { Width = 36, Height = 36 };
-        var ink = new SolidColorBrush(pct <= 10 ? Windows.UI.Color.FromArgb(255, 255, 69, 58)
+        var ink = new SolidColorBrush(pct <= 20 ? Windows.UI.Color.FromArgb(255, 255, 69, 58)
             : Windows.UI.Color.FromArgb(255, 47, 209, 88));
         circle.Children.Add(new Ellipse { StrokeThickness = 4,
             Stroke = pct == 100 ? ink : new SolidColorBrush(light ? Windows.UI.Color.FromArgb(90, 10, 7, 5) : Windows.UI.Color.FromArgb(38, 255, 255, 255)) });

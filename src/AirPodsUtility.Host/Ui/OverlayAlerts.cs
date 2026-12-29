@@ -1,0 +1,68 @@
+using AirPodsUtility.Host.Core;
+
+namespace AirPodsUtility.Host.Ui;
+
+// A mode packet can precede the ear packet that caused it. Check wear both when
+// the mode changes and after a short delay, then drop changes during reinsertion.
+internal sealed class ListeningAlert
+{
+    internal const int DelayMs = 240;
+    private const int SettleMs = 800;
+    private ListeningMode? _last, _pending;
+
+    internal void Reset() => _last = _pending = null;
+
+    internal bool Observe(DeviceState state, bool max, long now)
+    {
+        if (state.Status != SessionStatus.Ready || state.ListeningMode is not { } mode)
+        {
+            Reset();
+            return false;
+        }
+        var previous = _last;
+        _last = mode; // Suppressed changes still advance the baseline.
+        if (previous == null || previous == mode) return false;
+        _pending = max || Stable(state, now) ? mode : null;
+        return _pending.HasValue;
+    }
+
+    internal ListeningMode? Take(DeviceState state, bool max, long now)
+    {
+        var mode = _pending;
+        _pending = null;
+        return state.Status == SessionStatus.Ready && mode == state.ListeningMode &&
+            (max || Stable(state, now)) ? mode : null;
+    }
+
+    private static bool Stable(DeviceState state, long now) =>
+        !state.EarInMotion && state.PrimaryEar == EarStatus.InEar && state.SecondaryEar == EarStatus.InEar &&
+        now - state.LastEarChangeMs >= SettleMs;
+}
+
+internal sealed class LowBatteryAlert
+{
+    private const int Threshold = 10;
+    private bool _buds, _case;
+
+    internal void Reset() => _buds = _case = false;
+
+    internal (bool Case, int Percent)? Observe(Battery left, Battery right, Battery headphone, Battery box)
+    {
+        // A bud in the charger does not determine the low-battery alert for the one in use.
+        static int? Active(Battery b) => b.Status is BatteryStatus.Charging or BatteryStatus.Disconnected ? null : b.Percent;
+        int? l = Active(left), r = Active(right);
+        int? level = Active(headphone) ?? (l.HasValue && r.HasValue ? Math.Min(l.Value, r.Value) : l ?? r);
+        if (level > Threshold || (level == null && (left.Status == BatteryStatus.Charging ||
+            right.Status == BatteryStatus.Charging || headphone.Status == BatteryStatus.Charging)))
+            _buds = false;
+        if (box.Percent > Threshold || box.Status == BatteryStatus.Charging) _case = false;
+
+        bool budsLow = !_buds && level <= Threshold;
+        bool caseLow = !_case && Active(box) <= Threshold;
+        _buds |= budsLow;
+        _case |= caseLow;
+        if (budsLow && (!caseLow || level <= box.Percent)) return (false, level!.Value);
+        if (caseLow) return (true, box.Percent!.Value);
+        return null;
+    }
+}

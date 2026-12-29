@@ -16,7 +16,6 @@ public sealed partial class Dashboard : Window
     private string _page = "Headphones";
     private readonly Stack<(int Index, double Offset)> _history = new();
     private double? _backOffset;
-    private TextBlock? _pulse;
     private readonly Dictionary<string, ContentControl> _cells = [];
     private readonly DispatcherTimer _noticeTimer = new() { Interval = TimeSpan.FromSeconds(6) };
 
@@ -223,6 +222,11 @@ public sealed partial class Dashboard : Window
                 var rows = (StackPanel)((Border)((Grid)card.Children[1]).Children[0]).Child;
                 var controls = rows.Children.OfType<Grid>().Select(x => (Control)x.Children[1])
                     .ToDictionary(x => AutomationProperties.GetName(x));
+                var order = controls.Keys.ToList();
+                int latency = order.IndexOf("Low Audio Latency");
+                if (controls.ContainsKey("Heart Rate") || latency < 2 || order[latency - 2] != "Off Listening Mode" ||
+                    order[latency - 1] != "Noise Cancellation with One AirPod")
+                    throw new InvalidOperationException("Unexpected headphone settings");
                 if (controls["Listening Mode"].IsEnabled || !controls["Microphone Mode"].IsEnabled ||
                     !controls["Automatic Ear Detection"].IsEnabled || !controls["Press and Hold AirPods"].IsEnabled)
                     throw new InvalidOperationException("Wrong offline availability");
@@ -253,6 +257,10 @@ public sealed partial class Dashboard : Window
                 if (AutomationProperties.GetName(button) != T("Show preview") || offset.X <= picker.ActualWidth ||
                     Math.Abs(offset.Y - picker.ActualHeight / 2) > 1)
                     throw new InvalidOperationException("Preview must be beside the position picker");
+                var themePicker = (ComboBox)theme.Children[1];
+                var right = button.TransformToVisual(themePicker).TransformPoint(new(button.ActualWidth, 0)).X;
+                if (Math.Abs(right - themePicker.ActualWidth) > 1)
+                    throw new InvalidOperationException("Preview is not aligned with Theme");
                 if (picker.Items.Count != 7) throw new InvalidOperationException("Missing overlay positions");
                 picker.SelectedIndex = 0;
                 ((ToggleSwitch)header.Children[1]).IsOn = false;
@@ -318,8 +326,7 @@ public sealed partial class Dashboard : Window
             return;
         }
         if (type == "battery") { UpdateCharges(); return; }
-        if (type == "heartRate" && _pulse != null) { _pulse.Text = PulseLabel(); return; }
-        if (type is "ear" or "accent"
+        if (type is "ear" or "accent" or "heartRate"
             || type == "mic"
             || (type == "hotkeys" && _page != "Hotkeys")
             || (type == "devices" && _page is not ("Headphones" or "Hotkeys"))
@@ -466,7 +473,6 @@ public sealed partial class Dashboard : Window
         if (_pickerOpen) { _renderPending = true; return; }
         _renderPending = false;
         _cells.Clear();
-        _pulse = null;
         Body.Children.Clear();
         switch (_page)
         {
@@ -545,7 +551,7 @@ public sealed partial class Dashboard : Window
         Expandable(id, d.S("name"), header, Details(d, live ? _model.Session : null));
     }
 
-    private void Expandable(string id, string title, Grid header, StackPanel rows)
+    private void Expandable(string id, string title, Grid header, StackPanel rows, double inset = 8)
     {
         bool open = _expanded.Contains(id);
         var arrow = Icon("\uE70D", 13);
@@ -565,7 +571,7 @@ public sealed partial class Dashboard : Window
         {
             Child = rows, BorderThickness = new(0, 1, 0, 0),
             BorderBrush = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
-            Padding = new(8, 0, 8, 0), VerticalAlignment = VerticalAlignment.Top
+            Padding = new(inset, 0, inset, 0), VerticalAlignment = VerticalAlignment.Top
         };
         var reveal = new Grid { Children = { divider } };
         var clip = new RectangleGeometry();
@@ -618,9 +624,6 @@ public sealed partial class Dashboard : Window
             control.Content = Charge(_model.Session?["battery"]?[key], ChargeName(key));
     }
 
-    private string PulseLabel() => _model.Session?["heartRateBpm"] is { } bpm
-        ? $"{T("Heart Rate")}  ·  {bpm} bpm" : T("Heart Rate");
-
     private StackPanel Details(JsonObject d, JsonObject? state)
     {
         var rows = Stack(false, 0);
@@ -652,8 +655,6 @@ public sealed partial class Dashboard : Window
             Add("Listening Mode", Choice(modes, state.S("listeningMode"), mode => Send(new { type = "setListeningMode", mode, id }), m => Local("nc." + m, Words(m))));
             Add(max ? "Listening Mode Button" : "Press and Hold AirPods", StemPicker(d, modes), offline: true);
         }
-        Toggle("allowOff", "Off Listening Mode");
-        Toggle("oneBudAnc", "Noise Cancellation with One AirPod");
         Toggle("conversationAwareness", "Conversation Awareness");
         if (Has("conversationAwareness")) Add("Lower Media Volume To", Percent(host.N("duckPercent"),
             value => Send(new { type = "setHostSetting", id, name = "duckPercent", value }), 10, 90), offline: true);
@@ -672,20 +673,11 @@ public sealed partial class Dashboard : Window
             value => Send(new { type = "setHoldDuration", value, id }), m => Local("controls." + m, Words(m))));
         if (Has("toneVolume") && (!live || state["toneVolume"] != null)) Add("Tone Volume", Percent(state.N("toneVolume"),
             value => Send(new { type = "setToneVolume", id, value }), 15));
-        if (Has("heartRate"))
-        {
-            var heart = SettingRow("Heart Rate", Switch(state.S("heartRate") is "streaming" or "starting" or "noReading",
-                value => Send(new { type = "setHeartRate", id, value })));
-            if (live)
-            {
-                _pulse = (TextBlock)((StackPanel)heart.Children[0]).Children[0];
-                _pulse.Text = PulseLabel();
-            }
-            else ((Control)heart.Children[1]).IsEnabled = false;
-            rows.Children.Add(heart);
-        }
         if (Has("hearingAid") && state.B("hearingAidEnrolled"))
             Add("Hearing Aid", Switch(state.B("hearingAidEnabled"), value => Send(new { type = "setHearingAid", id, value })));
+
+        Toggle("allowOff", "Off Listening Mode");
+        Toggle("oneBudAnc", "Noise Cancellation with One AirPod");
         foreach (var (name, title) in new[] { ("lowLatency", "Low Audio Latency"), ("lowLatencyMic", "Low Microphone Latency"),
             ("hdVoice", "HD Voice"), ("disableHandsFree", "Disable Hands-Free Audio") })
         {

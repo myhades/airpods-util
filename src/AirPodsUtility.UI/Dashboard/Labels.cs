@@ -10,7 +10,7 @@ public sealed partial class Dashboard
         ["Theme"] = "windows.theme", ["Language"] = "lang.title", ["Automatic Ear Detection"] = "features.ear",
         ["Conversation Awareness"] = "features.conversation", ["Personalized Volume"] = "features.personalizedVolume",
         ["Off Listening Mode"] = "features.allowOff", ["Noise Cancellation with One AirPod"] = "features.oneBud",
-        ["Lower Media Volume To"] = "features.duck", ["Heart Rate"] = "features.heartRate",
+        ["Lower Media Volume To"] = "features.duck",
         ["Hearing Aid"] = "features.hearingAid", ["Press Speed"] = "controls.pressSpeed",
         ["Press and Hold Duration"] = "controls.holdDuration", ["Tone Volume"] = "controls.tone",
         ["Listening Mode"] = "nc.title", ["Press and Hold AirPods"] = "stem.title",

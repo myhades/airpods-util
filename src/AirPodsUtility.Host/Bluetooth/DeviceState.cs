@@ -226,6 +226,8 @@ public sealed class DeviceState
 
     public EarStatus? PrimaryEar { get; internal set; }
     public EarStatus? SecondaryEar { get; internal set; }
+    internal bool EarInMotion { get; set; }
+    internal long LastEarChangeMs { get; set; }
 
     /// <summary>Null while the primary bud is unknown, and for over-ear models.</summary>
     public EarStatus? LeftEar => _primaryPod switch

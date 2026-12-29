@@ -1,9 +1,6 @@
-# Builds src\AirPodsUtility.Host\Assets\AirPodsUtility.ico from the design's app-icon generator.
-# Headless Edge renders AirPodsUtility.appIcon(size) for all nine sizes (tools\icon\render.html), then the PNGs are packed
-# into one .ico as PNG-compressed 32-bit entries (Vista+).
-# Usage: tools\icon\make-icon.ps1 [-Generator <bundle.js or appicon.js>] [-Out <ico>] [-PngDir <dir to keep PNGs>]
+# Pack the 1024 px master into native Windows icon sizes, including 125% and 150% scaling.
 param(
-    [string]$Generator = "$PSScriptRoot\appicon.js",
+    [string]$Master = "$PSScriptRoot\AppIcon.png",
     [string]$Out = "$PSScriptRoot\..\..\src\AirPodsUtility.Host\Assets\AirPodsUtility.ico",
     [string]$PngDir
 )
@@ -16,26 +13,25 @@ if ($PngDir) {
     $PngDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PngDir)
 }
 
-$edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
-$work = Join-Path ([IO.Path]::GetTempPath()) "airpods-util-icon-$PID"
-New-Item -ItemType Directory -Force $work | Out-Null
+Add-Type -AssemblyName System.Drawing
+$source = [Drawing.Image]::FromFile((Resolve-Path -LiteralPath $Master).Path)
 try {
-    $page = ([Uri](Resolve-Path "$PSScriptRoot\render.html").Path).AbsoluteUri
-    $src = ([Uri](Resolve-Path $Generator).Path).AbsoluteUri
-    $dom = Join-Path $work 'dom.html'
-    $edgeArgs = @('--headless', '--disable-gpu', '--no-first-run', "--user-data-dir=`"$work\profile`"",
-        '--virtual-time-budget=10000', '--dump-dom', "`"$page`?src=$([Uri]::EscapeDataString($src))`"")
-    Start-Process $edge -ArgumentList $edgeArgs -RedirectStandardOutput $dom -Wait -WindowStyle Hidden
-
-    $match = [regex]::Match((Get-Content $dom -Raw), '<pre id="out">([^<]*)</pre>')
-    $lines = $match.Groups[1].Value.Trim() -split "`n"
-    if ($lines.Count -ne 9) {
-        throw "Expected 9 renditions from Edge, got $($lines.Count)."
-    }
-
-    $images = foreach ($line in $lines) {
-        $size, $b64 = $line.Trim() -split ' '
-        [pscustomobject]@{ Size = [int]$size; Png = [Convert]::FromBase64String($b64) }
+    $images = foreach ($size in 16,20,24,28,32,36,40,44,48,56,60,64,72,80,96,128,192,256) {
+        $bitmap = [Drawing.Bitmap]::new($size, $size)
+        $graphics = [Drawing.Graphics]::FromImage($bitmap)
+        $data = [IO.MemoryStream]::new()
+        try {
+            $graphics.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $graphics.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
+            $graphics.DrawImage($source, 0, 0, $size, $size)
+            $bitmap.Save($data, [Drawing.Imaging.ImageFormat]::Png)
+            [pscustomobject]@{ Size = $size; Png = $data.ToArray() }
+        }
+        finally {
+            $data.Dispose()
+            $graphics.Dispose()
+            $bitmap.Dispose()
+        }
     }
     if ($PngDir) {
         New-Item -ItemType Directory -Force $PngDir | Out-Null
@@ -71,5 +67,5 @@ try {
     Write-Host "Wrote $Out ($($ms.Length) bytes, sizes $(($images.Size) -join ', '))"
 }
 finally {
-    Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+    $source.Dispose()
 }

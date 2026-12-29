@@ -51,11 +51,9 @@ internal sealed partial class TrayApp : ApplicationContext
 
     private sealed record ToastRequest(string Id, ulong Device, string? Code);
 
-    private const int LowBatteryPercent = 10;
     // How long the service must be down without a break before the B1 toast.
     private const int ServiceDownToastMs = 10_000;
     private const char MiddleDot = (char)0xB7;
-    private static readonly string[] PartLabels = ["battery.left", "battery.right", "battery.case", "battery.max"];
 
     private readonly SettingsStore _settings;
     private readonly ConnectionManager _connections;
@@ -70,7 +68,9 @@ internal sealed partial class TrayApp : ApplicationContext
     private readonly string?[] _lastSent = new string?[(int)Sent.Count];
     private readonly Lock _hostSettingsLock = new();
     private readonly HashSet<ulong> _hostSettingsDirty = [];
-    private readonly bool[] _lowNotified = new bool[4];
+    private readonly LowBatteryAlert _lowBattery = new();
+    private readonly ListeningAlert _listening = new();
+    private readonly System.Windows.Forms.Timer _listeningTimer = new() { Interval = ListeningAlert.DelayMs };
     private readonly Dictionary<ulong, NearbyOffer> _offerByAddress = [];
     // Toasts raised together (e.g. on attach) are all shown, in order.
     private readonly ConcurrentQueue<ToastRequest> _toasts = new();
@@ -150,6 +150,7 @@ internal sealed partial class TrayApp : ApplicationContext
         Program.ActivationRequested += () => _ui.Post(static s => ((TrayApp)s!).ShowMain(), this);
         _service.Changed += state => _ui.Post(_ => OnServiceState(state), null);
         _serviceDownTimer.Tick += OnServiceDownTimer;
+        _listeningTimer.Tick += (_, _) => PresentListeningMode();
         _settingsResetPending = settings.LoadFailed;
         _devices = connections.GetDevices();
         StartHotkeys();
@@ -349,7 +350,6 @@ internal sealed partial class TrayApp : ApplicationContext
     }
 
     private ulong _connectedAddress;
-    private ListeningMode? _reportedMode;
 
     private void Flush()
     {
@@ -368,13 +368,14 @@ internal sealed partial class TrayApp : ApplicationContext
                 ShowStatus(_session, "disconnected", _locale.Code == "zh-CN" ? "已断开连接" : "Disconnected");
                 _connectedAddress = 0;
             }
-            _reportedMode = null;
+            _listeningTimer.Stop();
+            _listening.Reset();
             _session = session;
             _sessionStatus = SessionStatus.Initializing;
             // An automatic re-attach of the same pair keeps the low-battery state: no repeated toast.
             if (session?.State.IsCarryOver != true)
             {
-                Array.Clear(_lowNotified);
+                _lowBattery.Reset();
             }
             dirty |= Dirty.Session | Dirty.Devices | Dirty.Status;
         }
@@ -413,11 +414,16 @@ internal sealed partial class TrayApp : ApplicationContext
             }
             _sessionStatus = state.Status;
         }
-        if (session != null && state?.Status == SessionStatus.Ready && state.ListeningMode is { } mode)
+        if (session != null && state != null &&
+            (dirty & (Dirty.Session | Dirty.Status | Dirty.ListeningMode | Dirty.Checking)) != 0)
         {
-            if (_reportedMode is { } previous && mode != previous)
-                ShowStatus(session, "listening", Text("nc." + MessageWriter.Camel(mode)));
-            _reportedMode = mode;
+            bool max = IsMax(session.Address);
+            if (_listening.Observe(state, max, Environment.TickCount64) && _prefs.Overlay)
+            {
+                _listeningTimer.Stop();
+                if (max) PresentListeningMode();
+                else _listeningTimer.Start();
+            }
         }
         if (state is not null && (dirty & (Dirty.Battery | Dirty.Session)) != 0)
         {
@@ -817,49 +823,26 @@ internal sealed partial class TrayApp : ApplicationContext
 
     private string DeviceName(ulong address) => _devices.Find(d => d.Address == address)?.Name ?? Text("app.name");
 
-    // Notifies once per discharge per part; re-armed above LowBatteryPercent, or while charging.
+    private void PresentListeningMode()
+    {
+        _listeningTimer.Stop();
+        if (_session is not { } pair || pair != _connections.ShownSession || !_prefs.Overlay) return;
+        if (_listening.Take(pair.State, IsMax(pair.Address), Environment.TickCount64) is { } mode)
+            ShowStatus(pair, "listening", Text("nc." + MessageWriter.Camel(mode)));
+    }
+
     private void CheckLowBattery(DeviceState state)
     {
-        if (!_prefs.Overlay || _session == null)
+        if (!_prefs.Overlay || _session == null) return;
+        if (_lowBattery.Observe(state.LeftBattery, state.RightBattery, state.HeadphoneBattery, state.CaseBattery)
+            is not { } alert) return;
+        string detail = _locale.Code switch
         {
-            return;
-        }
-        int lowest = -1;
-        int lowestPct = 0;
-        for (int i = 0; i < _lowNotified.Length; i++)
-        {
-            Battery battery = i switch
-            {
-                0 => state.LeftBattery,
-                1 => state.RightBattery,
-                2 => state.CaseBattery,
-                _ => state.HeadphoneBattery,
-            };
-            if (battery.Percent is not { } pct)
-            {
-                continue;
-            }
-            if (pct > LowBatteryPercent || battery.Status == BatteryStatus.Charging)
-            {
-                _lowNotified[i] = false;
-            }
-            else if (!_lowNotified[i])
-            {
-                _lowNotified[i] = true;
-                if (lowest < 0 || pct < lowestPct)
-                {
-                    lowest = i;
-                    lowestPct = pct;
-                }
-            }
-        }
-        if (lowest < 0)
-        {
-            return;
-        }
-        string part = Text(PartLabels[lowest]);
-        string low = _locale.Code == "zh-CN" ? "电量低" : "Low Battery";
-        ShowStatus(_session, "lowBattery", lowest == 3 ? low : $"{part} · {low}", lowestPct);
+            "zh-CN" => alert.Case ? "充电盒电量不足" : "电池电量不足",
+            "de-DE" => alert.Case ? "Case-Batterie fast leer" : "Batterie fast leer",
+            _ => alert.Case ? "Case Low Battery" : "Low Battery"
+        };
+        ShowStatus(_session, "lowBattery", detail, alert.Percent);
     }
 
     // ---- Exit (tray menu) ----
@@ -879,6 +862,7 @@ internal sealed partial class TrayApp : ApplicationContext
         _ducker.Dispose();
         _nearby.Dispose();
         _service.Dispose();
+        _listeningTimer.Dispose();
         _serviceDownTimer.Dispose();
         _tray.Visible = false;
         _tray.Dispose();

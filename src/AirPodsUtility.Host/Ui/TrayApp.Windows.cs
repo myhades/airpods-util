@@ -165,6 +165,7 @@ internal sealed partial class TrayApp
 
     private void DestroyOverlay()
     {
+        _listeningTimer.Stop();
         _overlay?.Close();
         _overlay = null;
     }
