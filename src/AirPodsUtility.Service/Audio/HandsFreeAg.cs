@@ -36,9 +36,9 @@ internal sealed class HandsFreeAg
     public int Codec { get; private set; }
 
     /// <summary>Feeds UIH data; returns the replies and the events of every complete command in it.</summary>
-    public List<(byte[] Reply, AgEvent Event, string Command)> Feed(ReadOnlySpan<byte> data)
+    public List<(byte[] Reply, AgEvent Event)> Feed(ReadOnlySpan<byte> data, bool controlOnly = false)
     {
-        var results = new List<(byte[], AgEvent, string)>();
+        var results = new List<(byte[], AgEvent)>();
         foreach (byte b in data)
         {
             if (b is (byte)'\r' or (byte)'\n')
@@ -47,8 +47,8 @@ internal sealed class HandsFreeAg
                 {
                     string command = _line.ToString().Trim();
                     _line.Clear();
-                    (string reply, AgEvent e) = Handle(command);
-                    results.Add((Encoding.ASCII.GetBytes(reply), e, command));
+                    (string reply, AgEvent e) = Handle(command, controlOnly);
+                    results.Add((Encoding.ASCII.GetBytes(reply), e));
                 }
                 continue;
             }
@@ -67,7 +67,7 @@ internal sealed class HandsFreeAg
         return Encoding.ASCII.GetBytes($"\r\n+BCS: {codec}\r\n");
     }
 
-    private (string Reply, AgEvent Event) Handle(string command)
+    private (string Reply, AgEvent Event) Handle(string command, bool controlOnly)
     {
         string upper = command.ToUpperInvariant();
         if (upper.StartsWith("AT+BRSF=", StringComparison.Ordinal))
@@ -113,7 +113,7 @@ internal sealed class HandsFreeAg
             }
             return (Error, AgEvent.CodecRefused);
         }
-        if (upper.StartsWith("AT+BVRA", StringComparison.Ordinal) || upper.StartsWith("ATD", StringComparison.Ordinal)
+        if ((controlOnly && upper == "AT+BCC") || upper.StartsWith("AT+BVRA", StringComparison.Ordinal) || upper.StartsWith("ATD", StringComparison.Ordinal)
             || upper == "ATA" || upper.StartsWith("AT+CHUP", StringComparison.Ordinal))
         {
             return (Error, AgEvent.None);
@@ -122,7 +122,7 @@ internal sealed class HandsFreeAg
         {
             return ("\r\n+COPS: 0\r\n" + Ok, AgEvent.None);
         }
-        // Volume, NREC, BIA, BCC, CLCC, CNUM, XAPL, IPHONEACCEV and the like: acknowledged.
+        // Volume, NREC, BIA, CLCC, CNUM, XAPL, IPHONEACCEV and the like: acknowledged.
         return (Ok, AgEvent.None);
     }
 

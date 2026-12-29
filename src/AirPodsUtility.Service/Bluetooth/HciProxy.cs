@@ -1519,11 +1519,8 @@ internal sealed partial class HciProxy
         ch.IsOpen = false;
     }
 
-    // AirPods whose Hands-Free service is off in Windows 
-    // never sets Hands-Free up, and the
-    // holds back their settings report until their own attempt times out.
-    // A Hands-Free connection from here ends that
-    // wait at once.
+    // With native HFP disabled, answer the peer through our gateway for HD voice
+    // or a selected dual-device trial. Other pairs keep the short decline exchange.
     private void PrepareDeclineLocked(Link link)
     {
         (bool aap, byte channel) = BluetoothRegistry.ReadServices(link.Address);
@@ -1537,10 +1534,10 @@ internal sealed partial class HciProxy
             Log.Info("hfp", $"{link.Address:X12}: Hands-Free is off in Windows, but no cached Hands-Free channel: not declined");
             return;
         }
-        bool hd = HdVoiceOn(link.Address);
-        link.Decline = new HandsFreeDecline(NextCidLocked(), channel) { Gateway = hd ? new HandsFreeAg() : null };
-        Log.Info("hfp", hd
-            ? $"{link.Address:X12}: HD voice: running Hands-Free on RFCOMM channel {channel} once encrypted"
+        bool gateway = WantsGateway(link);
+        link.Decline = new HandsFreeDecline(NextCidLocked(), channel) { Gateway = gateway ? new HandsFreeAg() : null };
+        Log.Info("hfp", gateway
+            ? $"{link.Address:X12}: service Hands-Free control on RFCOMM channel {channel} once encrypted"
             : $"{link.Address:X12}: Hands-Free is off in Windows: declining it on RFCOMM channel {channel} once encrypted");
     }
 
@@ -1580,14 +1577,14 @@ internal sealed partial class HciProxy
     }
 
     // Multiplexer up, PN, Hands-Free DLC up, Modem Status, then the AirPods' first AT command (AT+BRSF) gets ERROR and
-    // everything is closed again (also without one within SilentTimeout); with HD voice our gateway answers instead.
+    // everything is closed again (also without one within SilentTimeout); with a service gateway the control channel stays up.
     private void OnDeclineFrameLocked(Link link, HandsFreeDecline decline, ReadOnlySpan<byte> frame)
     {
         if (!Rfcomm.TryParse(frame, out byte dlci, out byte control, out ReadOnlySpan<byte> info))
         {
             return;
         }
-        // Frame kind and size only, never the content (our Hands-Free gateway logs its AT commands).
+        // Frame kind and size only, never the content.
         if (decline.Gateway is null || dlci != decline.Dlci || control != Rfcomm.Uih)
         {
             Log.Info("hfp", $"{link.Address:X12}: RFCOMM in: DLC {dlci}, control 0x{control:X2}, {info.Length} bytes, step {decline.Step}");

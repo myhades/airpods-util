@@ -190,11 +190,13 @@ internal sealed partial class HciProxy
         [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(16), TimeSpan.FromSeconds(30)];
     private static readonly TimeSpan GatewayRecheckDelay = TimeSpan.FromSeconds(1);
 
-    // Our Hands-Free channel ended (declined, refused or closed): with HD voice on, ours is tried again after a pause.
+    private bool WantsGateway(Link link) => link.Did?.KeepHandsFreeControl == true || HdVoiceOn(link.Address);
+
+    // Reconnect only the control channel of an existing ACL, never page an idle device.
     private void DeclineEndedLocked(Link link, HandsFreeDecline decline)
     {
         link.Decline = null;
-        if (!HdVoiceOn(link.Address))
+        if (!WantsGateway(link))
         {
             return;
         }
@@ -206,7 +208,7 @@ internal sealed partial class HciProxy
         }
         if (link.GatewayRetries >= GatewayRetryDelays.Length)
         {
-            Log.Warn("hfp", $"{link.Address:X12}: HD voice: Hands-Free not set up after {GatewayRetryDelays.Length} tries");
+            Log.Warn("hfp", $"{link.Address:X12}: Hands-Free not set up after {GatewayRetryDelays.Length} tries");
             return;
         }
         TimeSpan delay = GatewayRetryDelays[link.GatewayRetries++];
@@ -308,7 +310,7 @@ internal sealed partial class HciProxy
             return;
         }
         Log.Info("hfp", $"{link.Address:X12}: Windows' RFCOMM channel 0x{cid:X4} closing");
-        if (link.WindowsRfcomm.Count == 0 && HdVoiceOn(link.Address))
+        if (link.WindowsRfcomm.Count == 0 && WantsGateway(link))
         {
             HoldGatewayLocked(link, GatewayRecheckDelay);
             _ = RecheckGatewayAsync(link.Address, GatewayRecheckDelay);
@@ -324,17 +326,21 @@ internal sealed partial class HciProxy
         }
     }
 
-    // Starts our Hands-Free session where HD voice is on and Windows' Hands-Free off, ends it where HD voice went off.
+    // Windows owns the native profile whenever it is enabled. Unknown state never opts in.
     private void CheckGatewayLocked(ulong address)
     {
         if (FindLinkLocked(address) is not { AapDevice: true } link)
         {
             return;
         }
-        bool wanted = HdVoiceOn(address) && BluetoothRegistry.HandsFreeEnabled(_localAddress, address) == false;
+        bool hdVoice = HdVoiceOn(address);
+        if (!hdVoice && (link.Voice is not null || link.VoiceWanted is not null))
+            StopVoiceLocked(link, "HD voice off");
+        bool wanted = (hdVoice || link.Did?.KeepHandsFreeControl == true) &&
+            BluetoothRegistry.HandsFreeEnabled(_localAddress, address) == false;
         if (!wanted && link.Decline is { Gateway: not null } running)
         {
-            Log.Info("hfp", $"{address:X12}: HD voice off: ending our Hands-Free session");
+            Log.Info("hfp", $"{address:X12}: ending service Hands-Free control");
             StopVoiceLocked(link, "HD voice off");
             CloseDeclineLocked(link, running);
             return;
@@ -346,7 +352,7 @@ internal sealed partial class HciProxy
         if (link.WindowsRfcomm.Count > 0)
         {
             // Rechecked once Windows' channel closed (RemoveWindowsRfcommLocked).
-            Log.Info("hfp", $"{address:X12}: HD voice: waiting for Windows' Hands-Free to close");
+            Log.Info("hfp", $"{address:X12}: waiting for Windows' Hands-Free to close");
             return;
         }
         // The recheck scheduled for the end of the pause may fire a timer tick early.
@@ -357,25 +363,25 @@ internal sealed partial class HciProxy
         (_, byte channel) = BluetoothRegistry.ReadServices(address);
         if (channel == 0)
         {
-            Log.Info("hfp", $"{address:X12}: HD voice: no cached Hands-Free channel");
+            Log.Info("hfp", $"{address:X12}: no cached Hands-Free channel");
             return;
         }
         var decline = new HandsFreeDecline(NextCidLocked(), channel) { Gateway = new HandsFreeAg() };
         link.Decline = decline;
-        Log.Info("hfp", $"{address:X12}: HD voice: running Hands-Free on RFCOMM channel {channel}");
+        Log.Info("hfp", $"{address:X12}: service Hands-Free control on RFCOMM channel {channel}");
         ConnectDeclineLocked(link, decline);
     }
 
     private void OnGatewayDataLocked(Link link, HandsFreeDecline hf, HandsFreeAg ag, ReadOnlySpan<byte> info)
     {
         hf.Received++;
-        foreach ((byte[] reply, AgEvent e, string command) in ag.Feed(info))
+        foreach ((byte[] reply, AgEvent e) in ag.Feed(info, link.Did?.KeepHandsFreeControl == true && !HdVoiceOn(link.Address)))
         {
-            Log.Info("hfp", $"{link.Address:X12}: AT in: {command}");
             SendGatewayLocked(link, hf, reply);
             switch (e)
             {
                 case AgEvent.Connected:
+                    link.GatewayRetries = 0;
                     Log.Info("hfp", $"{link.Address:X12}: Hands-Free connected, codecs {string.Join(",", ag.Codecs)}");
                     if (link.VoiceWanted is { } waiting)
                     {
@@ -414,6 +420,12 @@ internal sealed partial class HciProxy
     private void StartVoiceLocked(AapChannel ch)
     {
         Link link = ch.Link;
+        // A service-level connection by itself must never start eSCO or hold A2DP.
+        if (!HdVoiceOn(link.Address))
+        {
+            ch.SendVoiceState(2, 0, 0, 0, 0);
+            return;
+        }
         if (link.Voice is { } running)
         {
             running.StopWanted = false;

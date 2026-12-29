@@ -11,6 +11,23 @@ internal static class DidChecks
         if (Select(null) != null || Select("Apple:*") != null || Select("Apple:112233445567") != null ||
             Select("Unknown:112233445566") != null) throw new InvalidOperationException("DID scope");
 
+        if (Select(apple)?.KeepHandsFreeControl != true ||
+            Select("Observe:112233445566")?.KeepHandsFreeControl != false)
+            throw new InvalidOperationException("Standby gateway scope");
+        var ag = new HandsFreeAg();
+        if (ag.Feed("AT+BR"u8, true).Count != 0) throw new InvalidOperationException("Partial AT command");
+        var exchange = ag.Feed("SF=1024\rAT+BAC=1,2\rAT+CIND=?\rAT+CIND?\rAT+CMER=3,0,0,1\r"u8, true);
+        if (!ag.Connected || exchange.Count != 5 || exchange[^1].Event != AgEvent.Connected ||
+            exchange.Any(r => !r.Reply.AsSpan().EndsWith("OK\r\n"u8)) || ag.Codec != 0)
+            throw new InvalidOperationException("Control connection negotiation");
+        var audio = ag.Feed("AT+BCC\rAT+BCS=2\rAT+BVRA=1\r"u8, true);
+        if (audio.Count != 3 || audio.Any(r => !r.Reply.AsSpan().EndsWith("ERROR\r\n"u8)) ||
+            ag.Codec != 0 || !ag.Connected) throw new InvalidOperationException("Audio on standby");
+        ag.SelectCodec(2);
+        if (ag.Feed("AT+BCS=2\r"u8).Single().Event != AgEvent.CodecConfirmed)
+            throw new InvalidOperationException("HD Voice selection");
+        Console.WriteLine("Passed standby HFP negotiation, peer isolation and audio separation");
+
         // Windows local SDP Device ID record, wrapped as a ServiceSearchAttributeResponse.
         byte[] source = Convert.FromHexString("071234009C0099359735950900000A000100000900013503191200090004350D350619010009000135031900010900053503191002090006350909656E09006A09010009010025184465766963652049442053657276696365205265636F726409010125184465766963652049442053657276696365205265636F7264090200090103090201090006090202090001090203090A00090204280109020509000100");
         byte[] query = Convert.FromHexString("061234000F3503191200FFFF");

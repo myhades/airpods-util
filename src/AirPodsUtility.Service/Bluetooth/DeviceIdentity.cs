@@ -9,6 +9,8 @@ namespace AirPodsUtility.Service;
 internal sealed class DeviceIdentity
 {
     private readonly bool _apple;
+    // A standby host must keep its service-level connection even without SCO audio.
+    internal bool KeepHandsFreeControl => _apple;
     private readonly Action<string> _trace;
     private ushort _remote, _local, _transaction;
     private byte _id, _expected;
