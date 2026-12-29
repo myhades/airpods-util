@@ -182,10 +182,9 @@ internal sealed partial class TrayApp
         _overlay.Post(_writer.End());
     }
 
-    // Windows app/taskbar mode or accent colour changed.
+    // Windows app mode or accent colour changed.
     private void OnColorsChanged()
     {
-        _lightTaskbar = WindowsTheme.TaskbarUsesLight();
         bool appsLight = WindowsTheme.AppsUseLight();
         if (appsLight != _appsLight)
         {
@@ -202,13 +201,11 @@ internal sealed partial class TrayApp
             string json = _writer.End();
             PostMain(json);
         }
-        UpdateTray();
     }
 
     private void OnDisplayChanged()
     {
-        _trayDpi = NativeUi.PrimaryMonitor().Dpi;
-        UpdateTray();
+        ApplyTrayVisibility();
         _overlay?.Post("""{"type":"display"}""");
     }
 }

@@ -117,6 +117,14 @@ TestOverlayAlerts();
 
 // Use the actual host's pipe, codec, device and microphone presets without starting a radio, service or tray.
 var directory = Path.GetFullPath(args.Single());
+foreach (int size in new[] { 16, 20, 24, 32, 40, 48, 64 })
+{
+    using var icon = TrayApp.LoadTrayIcon(directory, size);
+    using var tray = new System.Windows.Forms.NotifyIcon { Icon = icon };
+    if (tray.Visible || tray.Icon.Size != new System.Drawing.Size(size, size) || tray.Icon.Handle == 0)
+        throw new InvalidOperationException($"Invalid tray icon at {size}px");
+}
+Console.WriteLine("Passed tray artwork at 100–400% scaling");
 var presets = new[] { "gtcrn-vd", "dpdfnet2+appleInspired", "raw" };
 if (!Enum.GetValues<MicMode>().Select(mode => MicPreset.For(mode).Id).SequenceEqual(presets)
     || MicPreset.For(MicMode.WideSpectrum).Create != null)

@@ -83,10 +83,8 @@ internal sealed partial class TrayApp : ApplicationContext
 
     private UiPrefs _prefs;
     private readonly ResolvedLocale _locale;
-    private bool _lightTaskbar;
     private bool _appsLight;
     private AccentRamp? _accent;
-    private uint _trayDpi;
 
     private int _dirty;
     private MicStatus _micSeen;
@@ -101,9 +99,7 @@ internal sealed partial class TrayApp : ApplicationContext
     private List<KnownDevice> _devices = [];
     private IReadOnlyList<NearbyOffer> _offers = [];
     private MicStatus _micStatus;
-    private TrayGlyph _glyph;
     private Icon? _trayIcon;
-    private nint _trayIconHandle;
     private bool _exiting;
     // Last device/conn summary written to the log (UI thread).
     private string _connLogged = "";
@@ -122,10 +118,8 @@ internal sealed partial class TrayApp : ApplicationContext
         _prefs = settings.Ui;
         _locale = locales.Resolve(_prefs.Language);
         Log.Info("ui", $"start: hidden={startHidden}, language={_prefs.Language} -> {_locale.Code}, theme={_prefs.Theme}");
-        _lightTaskbar = WindowsTheme.TaskbarUsesLight();
         _appsLight = WindowsTheme.AppsUseLight();
         _accent = WindowsTheme.ReadAccent();
-        _trayDpi = NativeUi.PrimaryMonitor().Dpi;
         _micStatus = mic.Status;
         _micSeen = _micStatus;
         _host = new HostWindow(OnColorsChanged, OnDisplayChanged, OnHotKey);
@@ -438,7 +432,7 @@ internal sealed partial class TrayApp : ApplicationContext
                 _overlay.Post(_writer.End());
             }
         }
-        UpdateTray();
+        UpdateTrayTooltip();
         if (MainLive)
         {
             SendMainDeltas(dirty, state);
@@ -696,81 +690,45 @@ internal sealed partial class TrayApp : ApplicationContext
         else ShowMain();
     }
 
+    // Use the same multi-resolution artwork as the window. Only a DPI change
+    // needs a different icon. Device state belongs in the tooltip.
+    internal static Icon LoadTrayIcon(string directory, int size)
+    {
+        string artwork = Path.Combine(directory, "native-ui", "AirPodsUtility.ico");
+        if (File.Exists(artwork)) return new Icon(artwork, size, size);
+        // A standalone host build still embeds the same icon.
+        return Icon.ExtractIcon(Path.Combine(directory, "airpods-util.exe"), 0, size)
+            ?? new Icon(SystemIcons.Application, size, size);
+    }
+
     private void ApplyTrayVisibility()
     {
-        if (!_prefs.HideTray) UpdateTray();
+        if (!_prefs.HideTray)
+        {
+            int size = NativeUi.GetSystemMetricsForDpi(NativeUi.SmCxSmIcon, NativeUi.PrimaryMonitor().Dpi);
+            if (_trayIcon?.Width != size)
+            {
+                Icon? old = _trayIcon;
+                _trayIcon = LoadTrayIcon(AppContext.BaseDirectory, size);
+                _tray.Icon = _trayIcon;
+                old?.Dispose();
+            }
+            UpdateTrayTooltip();
+        }
         _tray.Visible = !_prefs.HideTray;
     }
 
-    private void UpdateTray()
+    private void UpdateTrayTooltip()
     {
-        if (_prefs.HideTray)
-        {
-            return;
-        }
-        int size = NativeUi.GetSystemMetricsForDpi(NativeUi.SmCxSmIcon, _trayDpi);
-        TrayGlyph glyph;
-        string tip;
-        if (_session?.State is not { } state)
-        {
-            glyph = new TrayGlyph(size, _lightTaskbar, false, IsMax(_connections.LastUsed) ? TrayDevice.Max : TrayDevice.Buds, -1, false, false);
-            tip = Text("status.notConnected");
-        }
-        else
-        {
-            // After an automatic re-attach, the replaced session's values until this one reports, as on the page.
-            DeviceState battery = state.BatterySource;
-            DeviceState ear = state.EarSource;
-            Battery shown;
-            TrayDevice device;
-            if (battery.HeadphoneBattery.Percent is not null || IsMax(_session.Address))
-            {
-                shown = battery.HeadphoneBattery;
-                device = TrayDevice.Max;
-            }
-            else
-            {
-                Battery left = battery.LeftBattery;
-                Battery right = battery.RightBattery;
-                bool budsReported = left.Percent is not null || right.Percent is not null;
-                bool budsInCase = ear.PrimaryEar == EarStatus.InCase && ear.SecondaryEar == EarStatus.InCase;
-                if ((budsInCase || !budsReported) && battery.CaseBattery.Percent is not null)
-                {
-                    shown = battery.CaseBattery;
-                    device = TrayDevice.Case;
-                }
-                else
-                {
-                    shown = right.Percent is null || (left.Percent is { } l && l <= right.Percent) ? left : right;
-                    device = TrayDevice.Buds;
-                }
-            }
-            glyph = new TrayGlyph(size, _lightTaskbar, true, device, shown.Percent ?? -1, shown.Status == BatteryStatus.Charging,
-                _micStatus == MicStatus.Live);
-            tip = Tooltip(state);
-        }
-        if (glyph != _glyph || _trayIcon is null)
-        {
-            nint handle = TrayIconRenderer.Render(glyph);
-            Icon? oldIcon = _trayIcon;
-            nint oldHandle = _trayIconHandle;
-            _trayIcon = Icon.FromHandle(handle);
-            _trayIconHandle = handle;
-            _tray.Icon = _trayIcon;
-            _glyph = glyph;
-            oldIcon?.Dispose();
-            if (oldHandle != 0)
-            {
-                NativeUi.DestroyIcon(oldHandle);
-            }
-        }
+        if (_prefs.HideTray) return;
+        string tip = _session is { } pair ? Tooltip(pair.State) : Text("status.notConnected");
         if (tip != _tray.Text)
         {
             _tray.Text = tip;
         }
     }
 
-    // Two lines: the name, then the reported parts joined by middle dots.
+    // Name, followed by battery readings and microphone activity.
     private string Tooltip(DeviceState state)
     {
         string name = state.Name ?? DeviceName(_session!.Address);
@@ -780,6 +738,11 @@ internal sealed partial class TrayApp : ApplicationContext
         AppendPart(parts, "battery.right", battery.RightBattery);
         AppendPart(parts, "battery.case", battery.CaseBattery);
         AppendPart(parts, "battery.max", battery.HeadphoneBattery);
+        if (_micStatus == MicStatus.Live)
+        {
+            if (parts.Length > 0) parts.Append(' ').Append(MiddleDot).Append(' ');
+            parts.Append(Text("mic.title")).Append(' ').Append(Text("mic.status.live"));
+        }
         string tip = parts.Length == 0 ? name : name + "\n" + parts;
         return tip.Length <= 127 ? tip : tip[..127];
     }
@@ -869,7 +832,6 @@ internal sealed partial class TrayApp : ApplicationContext
         _tray.Visible = false;
         _tray.Dispose();
         _trayIcon?.Dispose();
-        NativeUi.DestroyIcon(_trayIconHandle);
         _host.Dispose();
         Application.Exit();
     }
