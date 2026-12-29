@@ -47,7 +47,7 @@ internal sealed partial class HciProxy
     }
 
     // True when the packet is dropped.
-    private bool OnWindowsPacketLocked(Link link, int pb, ReadOnlySpan<byte> payload)
+    private bool OnWindowsPacketLocked(Link link, int pb, Span<byte> payload)
     {
         if (pb == 1)
         {
@@ -66,6 +66,8 @@ internal sealed partial class HciProxy
             NoteWindowsRfcommLocked(link, data);
             return false;
         }
+        if (link.Did != null && BinaryPrimitives.ReadUInt16LittleEndian(payload) == data.Length)
+            link.Did.Response(cid, payload[4..]);
         if (link.Avdtp is not { } a)
         {
             return false;
@@ -124,6 +126,7 @@ internal sealed partial class HciProxy
             byte id = sig[at + 1];
             int length = BinaryPrimitives.ReadUInt16LittleEndian(sig[(at + 2)..]);
             ReadOnlySpan<byte> d = sig.Slice(at + 4, Math.Min(length, sig.Length - at - 4));
+            if (length == d.Length) link.Did?.Signal(true, code, id, d);
             if (code == 0x02 && d.Length >= 4 && BinaryPrimitives.ReadUInt16LittleEndian(d) == AvdtpPsm)
             {
                 link.AvdtpRequests[id] = BinaryPrimitives.ReadUInt16LittleEndian(d[2..]);
@@ -154,6 +157,7 @@ internal sealed partial class HciProxy
             {
                 continue;
             }
+            if (length == d.Length) link.Did?.Signal(false, code, id, d);
             if (code == 0x03 && d.Length >= 6 && link.AvdtpRequests.TryGetValue(id, out ushort local))
             {
                 // Connection Response to Windows' request: DCID is the AirPods' end. A pending one (result 1) is

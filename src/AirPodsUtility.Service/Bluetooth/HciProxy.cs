@@ -375,6 +375,7 @@ internal sealed partial class HciProxy
                 if (head.Length >= 8)
                 {
                     ushort cid = BinaryPrimitives.ReadUInt16LittleEndian(head[6..]);
+                    link.Did?.Request(cid, head[8..]);
                     link.InboundOurs = (link.Aap is { } ch && cid == ch.LocalCid) || (link.Decline is { } decline && cid == decline.LocalCid)
                         || (cid == 0x0001 && SignalingIsOursLocked(link, head[8..]))
                         || (cid == 0x0001 && (link.Aap is not null || link.Decline is not null || link.Ids.Count > 0) && HasSeveralCommands(head))
@@ -866,7 +867,7 @@ internal sealed partial class HciProxy
         return n;
     }
 
-    private delegate void PacketAction(int handle, int pb, ReadOnlySpan<byte> payload);
+    private delegate void PacketAction(int handle, int pb, Span<byte> payload);
 
     private static void ForEachPacket(byte[] data, PacketAction action)
     {
@@ -943,7 +944,7 @@ internal sealed partial class HciProxy
                 {
                     int handle = BinaryPrimitives.ReadUInt16LittleEndian(e.AsSpan(3)) & 0x0FFF;
                     ulong address = ReadAddress(e.AsSpan(5));
-                    var link = new Link(handle, address, le: false);
+                    var link = new Link(handle, address, le: false) { Did = DeviceIdentity.Open(address, static message => Log.Info("did", message)) };
                     _links[handle] = link;
                     Log.Info("hci", $"ACL link 0x{handle:X3} to {address:X12}");
                     PrepareDeclineLocked(link);
@@ -1826,6 +1827,7 @@ internal sealed partial class HciProxy
         public int Handle { get; } = handle;
         public ulong Address { get; } = address;
         public bool Le { get; } = le;
+        public DeviceIdentity? Did;
         public bool Encrypted;
         /// <summary>Call audio (SCO/eSCO) is being set up or is up on this link.</summary>
         public bool CallAudio;

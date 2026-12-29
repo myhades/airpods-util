@@ -255,6 +255,7 @@ try
             File.ReadAllText(file).Contains("\"mic\"", StringComparison.Ordinal))
             throw new InvalidOperationException("Offline preferences did not round-trip");
     }
+    DidChecks.Run();
     await TestPlaybackAsync(timeout.Token);
     await TestChannelAsync(store, timeout.Token);
     Console.WriteLine("Passed offline settings, microphone and independent tray/overlay preferences");

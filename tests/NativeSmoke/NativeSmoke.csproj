@@ -3,6 +3,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/AirPodsUtility.Service/Bluetooth/DeviceIdentity.cs" Link="DeviceIdentity.cs" />
     <ProjectReference Include="../../src/AirPodsUtility.Host/AirPodsUtility.Host.csproj" />
   </ItemGroup>
 </Project>
