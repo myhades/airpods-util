@@ -7,7 +7,7 @@ namespace AirPodsUtility;
 
 internal static class StatusHud
 {
-    public const double Width = 235, Height = 52, Right = 38, Top = 40;
+    public const double Width = 235, Height = 52, HorizontalInset = 38d / 3, VerticalInset = 40d / 3;
     public const int FadeInMs = 750, FadeOutMs = 550;
     private static readonly FontFamily Regular = new("ms-appx:///Fonts/SF-Pro-Display-Regular.otf#SF Pro Display");
     private static readonly FontFamily Semibold = new("ms-appx:///Fonts/SF-Pro-Display-Semibold.otf#SF Pro Display");
@@ -63,7 +63,7 @@ internal static class StatusHud
         // Anchor to the notification area at the end of the taskbar.
         if (anchor == "taskbar")
             anchor = work.X > bounds.X ? "bottomLeft" : work.Y > bounds.Y ? "topRight" : "bottomRight";
-        int h = (int)Math.Round(Right * scale), v = (int)Math.Round(Top * scale);
+        int h = (int)Math.Round(HorizontalInset * scale), v = (int)Math.Round(VerticalInset * scale);
         int x = anchor.EndsWith("Left", StringComparison.Ordinal) ? work.X + h
             : anchor.EndsWith("Center", StringComparison.Ordinal) ? work.X + (work.Width - width) / 2
             : work.X + work.Width - width - h;
@@ -86,7 +86,8 @@ internal static class StatusHud
         lines.Children.Add(Text(name, 12.75, 600, 1, -8.45, light));
         lines.Children.Add(Text(detail, 12.75, 400, light ? .63 : .303, 7.8, light));
         row.Children.Add(lines);
-        if (status.S("kind") == "disconnected") return row;
+        if (status.S("kind") == "disconnected" ||
+            (status.S("kind") == "connected" && EarbudPercent(status["battery"]) == null)) return row;
         var indicator = new ContentControl
         {
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
@@ -96,10 +97,13 @@ internal static class StatusHud
         return row;
     }
 
+    private static int? EarbudPercent(JsonNode? cells) =>
+        new[] { "left", "right", "headphone" }.Select(k => cells?[k]?["pct"]?.GetValue<int>()).Min();
+
     public static FrameworkElement Gauge(JsonNode? cells, bool light, int? low = null)
     {
         // The protocol reports individual cells. Never use the case level as the earbud reading.
-        int? pct = low ?? new[] { "left", "right", "headphone" }.Select(k => cells?[k]?["pct"]?.GetValue<int>()).Min();
+        int? pct = low ?? EarbudPercent(cells);
         var circle = new Grid { Width = 36, Height = 36 };
         var ink = new SolidColorBrush(pct <= 20 ? Windows.UI.Color.FromArgb(255, 255, 69, 58)
             : Windows.UI.Color.FromArgb(255, 47, 209, 88));

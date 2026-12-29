@@ -229,11 +229,14 @@ internal sealed class Banner : Window
                 bool ring = StatusHud.Create(sample, false).Children.OfType<ContentControl>().Any(c => c.Content is Grid);
                 if (ring != (kind != "disconnected")) throw new InvalidOperationException($"Unexpected battery ring for {kind}");
             }
+            if (StatusHud.Create(new JsonObject { ["kind"] = "connected" }, false).Children.OfType<ContentControl>().Any())
+                throw new InvalidOperationException("Empty battery gauge before first report");
             var bounds = new Windows.Graphics.RectInt32(0, 0, 2560, 1600);
             var work = new Windows.Graphics.RectInt32(180, 0, 2380, 1600);
             string[] anchors = ["topLeft", "topCenter", "topRight", "bottomLeft", "bottomCenter", "bottomRight", "taskbar"];
             var points = anchors.Select(a => StatusHud.Position(a, bounds, work, 470, 104, 2)).ToArray();
             if (points.Distinct().Count() != 6 || points[6] != points[3] || points[1].X != 1135 ||
+                points[0] != (205, 27) || points[5] != (2065, 1469) ||
                 points.Any(p => p.X < 180 || p.X + 470 > 2560 || p.Y < 0 || p.Y + 104 > 1600))
                 throw new InvalidOperationException("Bad work-area alignment");
             var entry = StatusHud.EntryAt(100);

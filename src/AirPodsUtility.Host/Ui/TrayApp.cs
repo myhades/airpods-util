@@ -407,10 +407,12 @@ internal sealed partial class TrayApp : ApplicationContext
             {
                 Log.Info("ui", $"session status {_sessionStatus} -> {state.Status}");
             }
-            if (state.Status == SessionStatus.Ready && _connectedAddress != session!.Address)
+            // OpenAap has completed both L2CAP configuration exchanges. Do not hold the
+            // connection banner for the settings handshake or repeat it on channel retries.
+            if (_connectedAddress != session!.Address)
             {
                 _connectedAddress = session.Address;
-                if (!state.IsCarryOver) ShowStatus(session, "connected", Text("status.connected"));
+                ShowStatus(session, "connected", Text("status.connected"));
             }
             _sessionStatus = state.Status;
         }
@@ -650,7 +652,7 @@ internal sealed partial class TrayApp : ApplicationContext
     private string Conn(KnownDevice device, out NearbyOffer? offer)
     {
         _offerByAddress.TryGetValue(device.Address, out offer);
-        if (device.Attached)
+        if (device.Attached && !_connecting.Contains(device.Address))
         {
             return "connected";
         }

@@ -1,8 +1,58 @@
+using System.IO.Pipes;
 using System.Text.Json;
 using System.Threading.Channels;
 using AirPodsUtility.Host.Audio;
 using AirPodsUtility.Host.Core;
 using AirPodsUtility.Host.Ui;
+
+// Simulate the service with a private message-mode pipe. Never connect to the radio.
+static async Task TestChannelAsync(SettingsStore store, CancellationToken ct)
+{
+    if (ConnectionManager.HandshakeBudget(0).TotalMilliseconds != 1000 ||
+        ConnectionManager.HandshakeBudget(1).TotalMilliseconds != 500 ||
+        ConnectionManager.HandshakeBudget(2).TotalSeconds != 10)
+        throw new InvalidOperationException("Bad handshake fallback");
+
+    string name = $"AirPodsTest-{Guid.NewGuid():N}";
+    await using var server = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Message,
+        PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+    await using var client = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous);
+    var connected = server.WaitForConnectionAsync(ct);
+    await client.ConnectAsync(ct);
+    await connected;
+    client.ReadMode = PipeTransmissionMode.Message;
+    await using var session = new AapSession(1, client, store, 0);
+    async Task Expect(byte[] request)
+    {
+        byte[] buffer = new byte[128];
+        int n = await server.ReadAsync(buffer, ct);
+        if (!buffer.Take(n).SequenceEqual(request)) throw new InvalidOperationException("Unexpected control packet");
+    }
+
+    session.Start(TimeSpan.FromSeconds(6));
+    await Expect(Aap.Handshake);
+    var silent = session.ProbeAsync();
+    await Expect([4, 0, 4, 0, 7, 0]);
+    await Expect([4, 0, 4, 0, 5, 0]);
+    if (await silent) throw new InvalidOperationException("A pipe write is not a reply");
+    var live = session.ProbeAsync();
+    await Expect([4, 0, 4, 0, 7, 0]);
+    await server.WriteAsync(new byte[] { ServicePipes.AapPacket, 4, 0, 4, 0, 8, 0, 1, 0, 1, 0 }, ct);
+    if (!await live || !await session.ProbeAsync()) throw new InvalidOperationException("Missed control reply");
+    await Expect(Aap.FeatureFlags); // Reusing the fresh reply must not send another query.
+    await Expect(Aap.RequestNotifications(store.GetEarDetection(1)));
+    var down = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    var delayed = session.WaitForLossAsync(session.LastInboundMs, down.Task, ct);
+    await server.WriteAsync(new byte[] { ServicePipes.AapPacket, 4, 0, 4, 0, 8, 0, 1, 0, 1, 0 }, ct);
+    if (await delayed) throw new InvalidOperationException("Late reply should abort reconnect");
+    var lost = session.WaitForLossAsync(session.LastInboundMs, down.Task, ct);
+    await server.WriteAsync(new byte[] { ServicePipes.AapEnded, 0x8F, 4, 0, 0 }, ct);
+    await session.Completion.WaitAsync(ct);
+    if (lost.IsCompleted) throw new InvalidOperationException("Channel end alone is not link loss");
+    down.SetResult();
+    if (!await lost) throw new InvalidOperationException("Missed confirmed link loss");
+    Console.WriteLine("Passed silent, live, recent, delayed reply and confirmed link-loss tests");
+}
 
 static void TestOverlayAlerts()
 {
@@ -137,6 +187,7 @@ try
             File.ReadAllText(file).Contains("\"mic\"", StringComparison.Ordinal))
             throw new InvalidOperationException("Offline preferences did not round-trip");
     }
+    await TestChannelAsync(store, timeout.Token);
     Console.WriteLine("Passed offline settings, microphone and independent tray/overlay preferences");
 }
 finally { sandbox.Delete(recursive: true); }

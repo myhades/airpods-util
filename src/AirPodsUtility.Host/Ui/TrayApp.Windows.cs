@@ -161,6 +161,7 @@ internal sealed partial class TrayApp
             w.WriteEndObject();
         }
         _overlay.Post(_writer.End());
+        Log.Info("ui", $"overlay posted: {kind}, preview={preview}");
     }
 
     private void DestroyOverlay()

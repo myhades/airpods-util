@@ -41,7 +41,6 @@ public sealed class AapSession : IAsyncDisposable
     // An L2CAP write normally completes in milliseconds; 5 s means the channel is stuck. The write is then
     // cancelled (CancelIoEx through the token) and its completion awaited, so no buffer outlives it.
     private static readonly TimeSpan WriteTimeout = TimeSpan.FromSeconds(5);
-    private static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan KeysTimeout = TimeSpan.FromSeconds(3);
     // The 0x09 settings report has no end marker and may come right after the handshake or over 30 s later. It counts
     // as done 1 s after the first 0x09; without one in time the session closes itself and is reopened.
@@ -65,6 +64,9 @@ public sealed class AapSession : IAsyncDisposable
     private readonly CancellationTokenSource _life = new();
     private readonly Lock _stateLock = new();
     private TaskCompletionSource? _firstPacket;
+    private long _lastInboundMs;
+    internal long LastInboundMs => Volatile.Read(ref _lastInboundMs);
+
     private TaskCompletionSource? _firstSetting;
     private TaskCompletionSource? _keysReply;
     private TaskCompletionSource? _heartRateReading;
@@ -149,14 +151,64 @@ public sealed class AapSession : IAsyncDisposable
         _resumeHeartRate = previous.State.HeartRate != HeartRateStatus.Off;
     }
 
-    internal void Start()
+    internal void Start(TimeSpan handshakeTimeout)
     {
         _readLoop = ReadLoopAsync();
-        _ = InitializeAsync();
+        _ = InitializeAsync(handshakeTimeout);
     }
 
     /// <summary>False when the session is closed or the write failed or timed out; throws only when <paramref name="ct"/> is cancelled.</summary>
     public ValueTask<bool> WriteAsync(ReadOnlyMemory<byte> packet, CancellationToken ct = default) => WriteMessageAsync(packet, logPacket: true, ct);
+
+    // Only on explicit connection commands, never on a timer. Any inbound packet is proof
+    // of life. The write completing proves only that the local service accepted the request.
+    internal async Task<bool> ProbeAsync()
+    {
+        if (LastInboundMs != 0 && Environment.TickCount64 - LastInboundMs < 350) return true;
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(_life.Token);
+        limit.CancelAfter(900);
+        var received = NewSignal();
+        void OnReply(ReadOnlySpan<byte> _) => received.TrySetResult();
+        PacketReceived += OnReply;
+        try
+        {
+            if (await WriteAsync(Aap.GetRole, limit.Token).ConfigureAwait(false) &&
+                await WaitAsync(received.Task, TimeSpan.FromMilliseconds(250), limit.Token).ConfigureAwait(false))
+                return true;
+            return received.Task.IsCompleted ||
+                (await WriteAsync(Aap.GetEarState, limit.Token).ConfigureAwait(false) &&
+                 await WaitAsync(received.Task, TimeSpan.FromMilliseconds(500), limit.Token).ConfigureAwait(false));
+        }
+        catch (OperationCanceledException) when (limit.IsCancellationRequested)
+        {
+            return received.Task.IsCompleted;
+        }
+        finally
+        {
+            PacketReceived -= OnReply;
+        }
+    }
+
+    // Race late packets against Windows' link-down event. A dead channel alone does not
+    // imply that the audio link was lost. Never page a pair that resumed talking.
+    internal async Task<bool> WaitForLossAsync(long stamp, Task linkDown, CancellationToken ct)
+    {
+        var received = NewSignal();
+        void OnReply(ReadOnlySpan<byte> _) => received.TrySetResult();
+        PacketReceived += OnReply;
+        try
+        {
+            if (LastInboundMs != stamp ||
+                await Task.WhenAny(received.Task, linkDown).WaitAsync(ct).ConfigureAwait(false) != linkDown)
+                return false;
+            await Completion.WaitAsync(ct).ConfigureAwait(false);
+            return !received.Task.IsCompleted && LastInboundMs == stamp;
+        }
+        finally
+        {
+            PacketReceived -= OnReply;
+        }
+    }
 
     /// <summary>Writes an HD voice message (0xF1 start/stop, 0xF2 downlink data, 0xF3 silence); false like <see cref="WriteAsync"/>.</summary>
     public ValueTask<bool> WriteVoiceAsync(byte kind, ReadOnlySpan<byte> payload)
@@ -584,6 +636,7 @@ public sealed class AapSession : IAsyncDisposable
 
     private void OnPacket(ReadOnlySpan<byte> packet)
     {
+        Volatile.Write(ref _lastInboundMs, Environment.TickCount64);
         LogInbound(packet);
         PacketReceived?.Invoke(packet);
         bool isSetting = Aap.IsSetting(packet);
@@ -677,7 +730,7 @@ public sealed class AapSession : IAsyncDisposable
 
     // Handshake -> any reply -> 100 ms -> feature flags -> notifications (filter carries the stored ear detection)
     // -> 1 s -> allow off -> stem modes -> ear detection -> mic side -> proximity keys (one retry).
-    private async Task InitializeAsync()
+    private async Task InitializeAsync(TimeSpan handshakeTimeout)
     {
         CancellationToken ct = _life.Token;
         try
@@ -688,9 +741,9 @@ public sealed class AapSession : IAsyncDisposable
             TaskCompletionSource firstSetting = NewSignal();
             _firstSetting = firstSetting;
             if (!await WriteAsync(Aap.Handshake, ct).ConfigureAwait(false)
-                || !await WaitAsync(first.Task, HandshakeTimeout, ct).ConfigureAwait(false))
+                || !await WaitAsync(first.Task, handshakeTimeout, ct).ConfigureAwait(false))
             {
-                Log.Warn("aap", "init: handshake not written or no packet within 10 s; closing the session");
+                Log.Warn("aap", $"init: handshake failed (budget {handshakeTimeout.TotalMilliseconds} ms); closing the control channel");
                 SetStatus(SessionStatus.NoResponse);
                 await CloseWithoutInitialReportAsync(ct).ConfigureAwait(false);
                 return;

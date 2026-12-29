@@ -278,7 +278,6 @@ public sealed class MicPipeline
             _disableHandsFree = settings.DisableHandsFree || _hdVoice;
             _keepOn = settings.LowLatencyMic;
             Log.Info("mic", $"session {Mac.Format(session.Address)} attached, mode={_mode}, capturing={_capturing}, keep on={_keepOn}, stereo mic={_stereoMic}, HD voice={_hdVoice}");
-            _model.RequestLocked(MicPreset.For(_mode));
             UpdateStatusLocked("session attached");
             if (StreamingLocked && !_hdVoice)
             {
@@ -370,7 +369,11 @@ public sealed class MicPipeline
         }
         lock (_lock)
         {
-            if (StreamingLocked && !_startSent && !_handsFreeAudio && _session is { } session && IsReady(session))
+            // An unanswered handshake may be retried on a fresh channel. Only load the
+            // model for a usable channel, not for every short-lived attempt.
+            if (_session is not { } session || !IsReady(session)) return;
+            _model.RequestLocked(MicPreset.For(_mode));
+            if (StreamingLocked && !_startSent && !_handsFreeAudio)
             {
                 TryStartLocked(session, "session ready");
             }
@@ -425,7 +428,7 @@ public sealed class MicPipeline
             {
                 _mode = settings.MicMode;
                 Log.Info("mic", $"mode -> {settings.MicMode}");
-                _model.RequestLocked(MicPreset.For(_mode));
+                if (IsReady(session)) _model.RequestLocked(MicPreset.For(_mode));
             }
             bool hdVoice = HdVoiceOn(session, settings);
             sourceChanged = SetSourceLocked(_stereoMic, hdVoice, hdVoice ? "HD voice on" : "HD voice off");

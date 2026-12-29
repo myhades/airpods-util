@@ -47,6 +47,9 @@ internal static class Aap
     private const ushort KeysOpcode = 0x31;
 
     public static readonly byte[] Handshake = [0x00, 0x00, 0x04, 0x00, 0x01, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    // Read-only queries. Unlike an 0x0F subscription they leave the notification filter alone.
+    public static readonly byte[] GetRole = [4, 0, 4, 0, 7, 0];
+    public static readonly byte[] GetEarState = [4, 0, 4, 0, 5, 0];
     public static readonly byte[] FeatureFlags = [0x04, 0x00, 0x04, 0x00, 0x4D, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
     /// <summary>
     /// 0x0F notification filter. Byte 3 (packet byte 8) tells the buds the host's Ear detection setting like Apple

@@ -186,6 +186,8 @@ internal sealed partial class TrayApp
         SendHostSettings(session.Address);
     }
 
+    private readonly HashSet<ulong> _probing = [];
+
     private async Task ConnectionAsync(ulong address, List<string> group)
     {
         if (Find(address) == null) return;
@@ -193,7 +195,27 @@ internal sealed partial class TrayApp
         bool connected = _connections.Session?.Address == address;
         bool pending = _connecting.Contains(address) ||
             _offerByAddress.TryGetValue(address, out var offer) && offer.State == OfferState.Connecting;
-        bool connect = Hotkeys.IsToggle(group) ? !connected && !pending : group[0].EndsWith(".on", StringComparison.Ordinal);
+        bool toggle = Hotkeys.IsToggle(group);
+        bool connect = toggle ? !connected && !pending : group[0].EndsWith(".on", StringComparison.Ordinal);
+        if (!pending && connected && (toggle || connect) &&
+            _connections.Session is { State.Status: SessionStatus.Ready, State.BudRoleSeen: true } pair &&
+            pair.Address == address)
+        {
+            if (!_probing.Add(address)) return;
+            bool live;
+            long last = pair.LastInboundMs;
+            try { live = await pair.ProbeAsync(); }
+            finally { _probing.Remove(address); }
+            if (_exiting || _connecting.Contains(address)) return;
+            if (_connections.Session != pair && _connections.Session != null) return;
+            Log.Info("ui", $"connection probe: replied={live}");
+            if (!live)
+            {
+                if (pair.LastInboundMs == last) await ConnectCoreAsync(address, (pair, last));
+                return;
+            }
+            if (_connections.Session != pair) return;
+        }
         if (connect && !connected && !pending) await ConnectCoreAsync(address);
         else if (!connect && pending) Cancel(address);
         else if (!connect && connected) Disconnect(address, reconnect: false);

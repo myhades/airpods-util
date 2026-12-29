@@ -203,7 +203,7 @@ internal sealed partial class TrayApp
     }
 
     // The toast id of the failure, or null (connected, cancelled or already connecting).
-    private async Task<string?> ConnectCoreAsync(ulong address)
+    private async Task<string?> ConnectCoreAsync(ulong address, (AapSession Pair, long Stamp)? silent = null)
     {
         if (!_connecting.Add(address))
         {
@@ -214,8 +214,10 @@ internal sealed partial class TrayApp
         SendDevices();
         LogConn();
         string? failure = null;
+        bool cancelled;
         try
         {
+            if (silent is { } stale && !await WaitForStaleLinkAsync(stale.Pair, stale.Stamp)) return null;
             // Right after a Disconnect, Windows may still be dropping the link; joining that link would end
             // disconnected, so wait for the disconnect to finish first.
             Task pending = _connections.DisconnectFinished(address);
@@ -249,9 +251,9 @@ internal sealed partial class TrayApp
         finally
         {
             _connecting.Remove(address);
+            cancelled = _cancelled.Remove(address);
             SendDevices();
         }
-        bool cancelled = _cancelled.Remove(address);
         Log.Info("ui", $"connect {Mac.Format(address)}: done, failure={failure ?? "none"}, cancelled={cancelled}, session={(_connections.Session is { } s ? Mac.Format(s.Address) : "none")}");
         LogConn();
         return cancelled ? null : failure;
@@ -274,7 +276,7 @@ internal sealed partial class TrayApp
         }
         try
         {
-            if (Find(address) is not { LinkUp: true })
+            if (!_connections.IsLinkUp(address))
             {
                 Log.Info("ui", $"connect {Mac.Format(address)}: link down, asking Windows to connect audio");
                 int hr = await Task.Run(() => NearbyNative.apu_bt_connect_audio(address), cancel.Token);
@@ -322,6 +324,34 @@ internal sealed partial class TrayApp
                 _linkWaits.Remove(address);
                 _attachWaits.Remove(address);
             }
+        }
+    }
+
+    // A Mac can already be playing while Windows still holds the old ACL. Two missed
+    // replies are not a disconnect. Wait for the real link loss or abandon on late traffic.
+    private async Task<bool> WaitForStaleLinkAsync(AapSession pair, long stamp)
+    {
+        ulong address = pair.Address;
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(22));
+        _connectCancels[address] = cancel;
+        var down = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnLink(ulong id, bool up)
+        {
+            if (id == address && !up) down.TrySetResult();
+        }
+        _connections.LinkChanged += OnLink;
+        try
+        {
+            if (!_connections.IsLinkUp(address)) down.TrySetResult();
+            if (!await pair.WaitForLossAsync(stamp, down.Task, cancel.Token)) return false;
+            return !_exiting && !cancel.IsCancellationRequested && !_connections.IsLinkUp(address)
+                && (_connections.Session == null || _connections.Session == pair);
+        }
+        catch (OperationCanceledException) { return false; }
+        finally
+        {
+            _connections.LinkChanged -= OnLink;
+            _connectCancels.Remove(address);
         }
     }
 

@@ -42,6 +42,12 @@ public sealed class ConnectionManager : IAsyncDisposable
     private static readonly TimeSpan SlowRetryDelay = TimeSpan.FromSeconds(30);
     // Sessions in a row without an initial settings report before the pair is marked AttachGaveUp.
     private const int NoReportSessions = 3;
+    // After switching hosts two successive channels can open but never answer. Most first
+    // replies arrive within 0.9 s. Keep the original three long attempts for slow devices.
+    internal static ReadOnlySpan<int> FastHandshakeMs => [1000, 500];
+    internal static TimeSpan HandshakeBudget(int earlyMisses) =>
+        TimeSpan.FromMilliseconds(earlyMisses < FastHandshakeMs.Length ? FastHandshakeMs[earlyMisses] : 10000);
+
     // From the attach until Windows' Hands-Free is turned off for a pair that still has it on.
     private const int HandsFreeSettleMs = 10000;
 
@@ -72,6 +78,8 @@ public sealed class ConnectionManager : IAsyncDisposable
 
     /// <summary>UI display only: also the closed session during an automatic re-attach, so the pair keeps its connected look.</summary>
     public AapSession? ShownSession => Session ?? Volatile.Read(ref _reattaching);
+
+    internal bool IsLinkUp(ulong address) => _link.IsUp(address);
 
     public ulong LastUsed => Settings.LastUsed;
 
@@ -731,7 +739,8 @@ public sealed class ConnectionManager : IAsyncDisposable
         }
         SetIdle(address, IdleReason.None, "attached");
         Attached?.Invoke(session);
-        session.Start();
+        var series = _retries.GetValueOrDefault(address);
+        session.Start(HandshakeBudget(series is { NoReports: > 0 } ? FastHandshakeMs.Length : series?.EarlyMisses ?? 0));
         _ = WatchAsync(session);
         _ = ApplyHandsFreeOnAttachAsync(address);
         DevicesChanged?.Invoke();
@@ -746,7 +755,7 @@ public sealed class ConnectionManager : IAsyncDisposable
         // A completed initial report ends a run of sessions without one (ReattachAfterNoReportLocked).
         if (session.State.InitialReportDone && _retries.TryGetValue(session.Address, out AttachRetry? retry))
         {
-            retry.NoReports = 0;
+            retry.NoReports = retry.EarlyMisses = 0;
         }
         await session.DisposeAsync().ConfigureAwait(false);
         Detached?.Invoke(session);
@@ -787,7 +796,7 @@ public sealed class ConnectionManager : IAsyncDisposable
             }).ConfigureAwait(false);
             if (reattach)
             {
-                ReattachAfterNoReportLocked(address);
+                ReattachAfterNoReportLocked(address, session.State.Status == SessionStatus.NoResponse);
                 return;
             }
             if (CanAutoAttach(address))
@@ -809,16 +818,21 @@ public sealed class ConnectionManager : IAsyncDisposable
         }
     }
 
-    // Reopens only the AAP session (the audio link stays up), at most NoReportSessions in a row, then marks the pair
-    // AttachGaveUp without slow retries. Counted in AttachRetry, so every new retry series restarts the count.
-    private void ReattachAfterNoReportLocked(ulong address)
+    // Reopen only AAP. Short misses apply solely to unanswered handshakes. A missing settings
+    // report still counts against the original limit, even on the first attempt.
+    private void ReattachAfterNoReportLocked(ulong address, bool noResponse)
     {
         if (!_retries.TryGetValue(address, out AttachRetry? retry))
         {
             retry = new AttachRetry();
             SetRetryLocked(address, retry);
         }
-        if (++retry.NoReports >= NoReportSessions)
+        bool fast = noResponse && retry.NoReports == 0 && retry.EarlyMisses < FastHandshakeMs.Length;
+        if (fast)
+        {
+            retry.EarlyMisses++;
+        }
+        else if (++retry.NoReports >= NoReportSessions)
         {
             Log.Warn("conn", $"attach {Mac.Format(address)}: no initial report in {NoReportSessions} sessions in a row; giving up");
             Volatile.Write(ref _reattaching, null);
@@ -828,7 +842,7 @@ public sealed class ConnectionManager : IAsyncDisposable
             AttachOtherUpLocked(address);
             return;
         }
-        bool attached = AttachLocked(address, $"no initial report, session {retry.NoReports + 1}/{NoReportSessions}", newSeries: false);
+        bool attached = AttachLocked(address, $"no initial report, session {retry.NoReports + retry.EarlyMisses + 1}", newSeries: false);
         Volatile.Write(ref _reattaching, null);
         if (!attached)
         {
@@ -1004,6 +1018,7 @@ public sealed class ConnectionManager : IAsyncDisposable
         public int Attempts { get; set; }
         // Sessions in a row that ended without an initial report (ReattachAfterNoReportLocked).
         public int NoReports { get; set; }
+        public int EarlyMisses { get; set; }
         // Identifies the pending delay; a newer schedule or a reset makes older delays no-ops.
         public long Serial { get; set; }
     }

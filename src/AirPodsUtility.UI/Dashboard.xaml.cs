@@ -22,6 +22,7 @@ public sealed partial class Dashboard : Window
     {
         InitializeComponent();
         Title = "AirPods Utility";
+        AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "AirPodsUtility.ico"));
         ExtendsContentIntoTitleBar = true;
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
         SetTitleBar(TitleStrip);

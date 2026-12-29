@@ -177,6 +177,7 @@ public sealed class DeviceState
     // AAP battery component of the primary bud (Aap.LeftComponent / RightComponent / HeadphoneComponent); 0 = unknown.
     private byte _primaryPod;
     private bool _budRoleSeen;
+    internal bool BudRoleSeen => _budRoleSeen;
     // Sent listening modes not yet reported back, oldest first. The newest is shown to avoid flicker until
     // ListeningModeQuietMs after the last request or report, then the device's latest report wins.
     private readonly List<(int Id, byte Mode)> _sentModes = [];
