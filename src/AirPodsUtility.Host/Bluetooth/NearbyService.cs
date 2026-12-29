@@ -105,10 +105,9 @@ public sealed class NearbyService : IDisposable
     }
 
     /// <summary>
-    /// User clicked Connect (or Retry): asks Windows to connect audio, waits up to 10 s for the link, then switches the
-    /// session to this pair. The only place that pages the AirPods.
+    /// An explicit Connect or Retry asks Windows for playback before switching the session to this pair.
     /// </summary>
-    public async Task ConnectAsync(ulong address)
+    public async Task<bool> ConnectAsync(ulong address, CancellationToken ct)
     {
         var link = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Pair? pair;
@@ -117,7 +116,7 @@ public sealed class NearbyService : IDisposable
             if (!_pairs.TryGetValue(address, out pair) || pair.Offer is not { State: OfferState.Offer or OfferState.Failed } offer)
             {
                 Log.Info("nearby", $"connect {Mac.Format(address)}: ignored, offer state={pair?.Offer?.State.ToString() ?? "none"}");
-                return;
+                return false;
             }
             pair.Link = link;
             // SetLinkUp completes the wait only when the link comes up; a Retry after a failed attach finds it up already.
@@ -131,29 +130,27 @@ public sealed class NearbyService : IDisposable
         }
         OffersChanged?.Invoke();
         OfferState result = OfferState.Failed;
-        // One 10 s budget for link up and attach. A refused request (hr < 0) still waits: Windows or the AirPods may
-        // connect anyway, and only "no link" or "no attach" within the budget is a failure.
-        long deadline = Environment.TickCount64 + (long)ConnectTimeout.TotalMilliseconds;
         try
         {
-            int hr = await Task.Run(() => NearbyNative.apu_bt_connect_audio(address)).ConfigureAwait(false);
-            Log.Info("nearby", $"connect {Mac.Format(address)}: connect audio hr=0x{hr:X8}");
-            await link.Task.WaitAsync(Remaining(deadline)).ConfigureAwait(false);
+            if (!await _connections.Playback.EnsureAsync(address, _connections.IsLinkUp(address), ct).ConfigureAwait(false))
+                throw new TimeoutException();
+            long deadline = Environment.TickCount64 + (long)ConnectTimeout.TotalMilliseconds;
+            await link.Task.WaitAsync(Remaining(deadline), ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
             Log.Info("nearby", $"connect {Mac.Format(address)}: link up, attaching");
-            bool attached = await _connections.ConnectAsync(address).ConfigureAwait(false)
-                || await WaitForAttachAsync(address, deadline).ConfigureAwait(false);
+            bool attached = await _connections.ConnectAsync(address).WaitAsync(ct).ConfigureAwait(false)
+                || await WaitForAttachAsync(address, deadline, ct).ConfigureAwait(false);
             Log.Info("nearby", $"connect {Mac.Format(address)}: attached={attached}");
-            if (attached)
+            if (attached && await _connections.Playback.ReadAsync(address, ct).ConfigureAwait(false) == true)
             {
                 result = OfferState.Connected;
             }
         }
         catch (TimeoutException)
         {
-            // No link within 10 s.
-            Log.Info("nearby", $"connect {Mac.Format(address)}: no link within 10 s");
+            Log.Info("nearby", $"connect {Mac.Format(address)}: audio or link timeout");
         }
-        catch (TaskCanceledException)
+        catch (OperationCanceledException)
         {
             // Cancelled or dismissed; the offer was already updated.
             Log.Info("nearby", $"connect {Mac.Format(address)}: link wait cancelled");
@@ -179,12 +176,13 @@ public sealed class NearbyService : IDisposable
         {
             OffersChanged?.Invoke();
         }
+        return result == OfferState.Connected;
     }
 
     private static TimeSpan Remaining(long deadline) => TimeSpan.FromMilliseconds(Math.Max(0, deadline - Environment.TickCount64));
 
     // ConnectAsync failed but its retry series (or the link-up attach) may still attach the pair within the budget.
-    private async Task<bool> WaitForAttachAsync(ulong address, long deadline)
+    private async Task<bool> WaitForAttachAsync(ulong address, long deadline, CancellationToken ct)
     {
         var attached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnAttached(AapSession session)
@@ -199,7 +197,7 @@ public sealed class NearbyService : IDisposable
         {
             if (_connections.Session?.Address != address)
             {
-                await attached.Task.WaitAsync(Remaining(deadline)).ConfigureAwait(false);
+                await attached.Task.WaitAsync(Remaining(deadline), ct).ConfigureAwait(false);
             }
             return true;
         }

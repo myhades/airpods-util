@@ -215,11 +215,15 @@ public sealed partial class DefaultOutputWatcher : IDisposable
     [GeneratedComClass]
     private sealed partial class NotificationClient(DefaultOutputWatcher owner) : IMMNotificationClient
     {
-        public int OnDeviceStateChanged(nint deviceId, uint newState) => 0;
+        public int OnDeviceStateChanged(nint deviceId, uint newState) => Signal();
+        public int OnDeviceAdded(nint deviceId) => Signal();
+        public int OnDeviceRemoved(nint deviceId) => Signal();
 
-        public int OnDeviceAdded(nint deviceId) => 0;
-
-        public int OnDeviceRemoved(nint deviceId) => 0;
+        private int Signal()
+        {
+            owner._connections.Playback.Notify();
+            return 0;
+        }
 
         public int OnDefaultDeviceChanged(int flow, int role, nint defaultDeviceId)
         {

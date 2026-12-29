@@ -344,6 +344,48 @@ internal sealed partial class TrayApp : ApplicationContext
     }
 
     private ulong _connectedAddress;
+    private bool _checkingPlayback;
+    private CancellationTokenSource? _playbackWatch;
+
+    // One observer per attached address, across AAP-only retries. This never pages
+    // the device or changes the Windows default. Endpoint churn wakes a fresh read.
+    private async Task WatchPlaybackAsync(ulong address, CancellationToken ct)
+    {
+        try
+        {
+            PlaybackEndpoints playback = _connections.Playback;
+            while (true)
+            {
+                Task changed = playback.NextChange;
+                bool? active = await playback.ReadAsync(address, ct);
+                if (active != true && _checkingPlayback)
+                {
+                    // A normal cold connection brings up render just after AAP.
+                    active = await playback.WaitAsync(address, true, TimeSpan.FromSeconds(2), ct);
+                }
+                else if (active == false && _connectedAddress == address)
+                {
+                    // Allow short endpoint changes (including profile transitions).
+                    active = await playback.WaitAsync(address, true, TimeSpan.FromMilliseconds(400), ct);
+                }
+                if (ct.IsCancellationRequested || _exiting || _session?.Address != address) return;
+                bool wasChecking = _checkingPlayback;
+                _checkingPlayback = false;
+                if (active is bool available && available != (_connectedAddress == address) &&
+                    (!available || (_connections.IsLinkUp(address) && _connections.ShownSession?.Address == address)))
+                {
+                    _connectedAddress = available ? address : 0;
+                    Log.Info("playback", $"{Mac.Format(address)}: render active={available}");
+                    if (available) ShowStatus(_session, "connected", Text("status.connected"));
+                    else ShowStatus(_session, "disconnected", _locale.Code == "zh-CN" ? "已断开连接" : "Disconnected");
+                    MarkDirty(Dirty.Devices);
+                }
+                else if (wasChecking) MarkDirty(Dirty.Devices);
+                await changed.WaitAsync(ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
 
     private void Flush()
     {
@@ -362,9 +404,22 @@ internal sealed partial class TrayApp : ApplicationContext
                 ShowStatus(_session, "disconnected", _locale.Code == "zh-CN" ? "已断开连接" : "Disconnected");
                 _connectedAddress = 0;
             }
+            bool changedPair = _session?.Address != session?.Address;
+            if (changedPair)
+            {
+                _playbackWatch?.Cancel();
+                _playbackWatch?.Dispose();
+                _playbackWatch = null;
+                _checkingPlayback = session != null;
+            }
             _listeningTimer.Stop();
             _listening.Reset();
             _session = session;
+            if (changedPair && session != null)
+            {
+                _playbackWatch = new CancellationTokenSource();
+                _ = WatchPlaybackAsync(session.Address, _playbackWatch.Token);
+            }
             _sessionStatus = SessionStatus.Initializing;
             // An automatic re-attach of the same pair keeps the low-battery state: no repeated toast.
             if (session?.State.IsCarryOver != true)
@@ -400,13 +455,6 @@ internal sealed partial class TrayApp : ApplicationContext
             if (state.Status != _sessionStatus)
             {
                 Log.Info("ui", $"session status {_sessionStatus} -> {state.Status}");
-            }
-            // OpenAap has completed both L2CAP configuration exchanges. Do not hold the
-            // connection banner for the settings handshake or repeat it on channel retries.
-            if (_connectedAddress != session!.Address)
-            {
-                _connectedAddress = session.Address;
-                ShowStatus(session, "connected", Text("status.connected"));
             }
             _sessionStatus = state.Status;
         }
@@ -646,14 +694,12 @@ internal sealed partial class TrayApp : ApplicationContext
     private string Conn(KnownDevice device, out NearbyOffer? offer)
     {
         _offerByAddress.TryGetValue(device.Address, out offer);
-        if (device.Attached && !_connecting.Contains(device.Address))
-        {
-            return "connected";
-        }
+        if (device.Attached && device.LinkUp && _connectedAddress == device.Address) return "connected";
         if (_connecting.Contains(device.Address) || offer is { State: OfferState.Connecting })
         {
             return "connecting";
         }
+        if (device.Attached) return _checkingPlayback ? "connecting" : "notConnected";
         switch (device.Idle)
         {
             case IdleReason.UserDisconnected:
@@ -820,6 +866,9 @@ internal sealed partial class TrayApp : ApplicationContext
         }
         Log.Info("ui", "exit requested");
         _exiting = true;
+        _playbackWatch?.Cancel();
+        _playbackWatch?.Dispose();
+        foreach (var pending in _connectCancels.Values.ToArray()) pending.Cancel();
         DestroyOverlay();
         DestroyMain();
         await _mic.StopStreamAsync();

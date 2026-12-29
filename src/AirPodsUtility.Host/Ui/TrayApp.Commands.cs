@@ -12,8 +12,7 @@ namespace AirPodsUtility.Host.Ui;
 // Commands from the main page.
 internal sealed partial class TrayApp
 {
-    private static readonly TimeSpan LinkWait = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan PageRetryAfter = TimeSpan.FromSeconds(6);
+    private static readonly TimeSpan LinkWait = TimeSpan.FromSeconds(16);
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan HandsFreeDropTimeout = TimeSpan.FromSeconds(5);
 
@@ -233,11 +232,17 @@ internal sealed partial class TrayApp
                     Log.Info("ui", $"connect {Mac.Format(address)}: the disconnect did not end within 8 s; connecting anyway");
                 }
             }
+            if (_exiting || _cancelled.Contains(address)) return null;
             if (_offerByAddress.TryGetValue(address, out NearbyOffer? offer) && offer.State is OfferState.Offer or OfferState.Failed)
             {
                 Log.Info("ui", $"connect {Mac.Format(address)}: through the nearby offer ({offer.State})");
-                await _nearby.ConnectAsync(address);
-                failure = _connections.Session?.Address == address ? null : "connectFailed";
+                using var cancel = new CancellationTokenSource(LinkWait);
+                _connectCancels[address] = cancel;
+                try
+                {
+                    if (!await _nearby.ConnectAsync(address, cancel.Token)) failure = "connectFailed";
+                }
+                finally { _connectCancels.Remove(address); }
             }
             else if (Find(address) is not { LinkUp: true } && Native.GetInterfaces(Native.RadioInterface).Count == 0)
             {
@@ -252,6 +257,7 @@ internal sealed partial class TrayApp
         {
             _connecting.Remove(address);
             cancelled = _cancelled.Remove(address);
+            _connections.Playback.Notify();
             SendDevices();
         }
         Log.Info("ui", $"connect {Mac.Format(address)}: done, failure={failure ?? "none"}, cancelled={cancelled}, session={(_connections.Session is { } s ? Mac.Format(s.Address) : "none")}");
@@ -259,10 +265,7 @@ internal sealed partial class TrayApp
         return cancelled ? null : failure;
     }
 
-    /// <summary>
-    /// Brings the link up if needed, then attaches, within <see cref="LinkWait"/>.
-    /// An attach by the connection manager itself also counts; false on timeout, attach failure or Cancel.
-    /// </summary>
+    // A live ACL can outlast the playback endpoint. Confirm both, then attach control.
     private async Task<bool> ConnectAudioAsync(ulong address)
     {
         using var cancel = new CancellationTokenSource(LinkWait);
@@ -276,45 +279,21 @@ internal sealed partial class TrayApp
         }
         try
         {
-            if (!_connections.IsLinkUp(address))
-            {
-                Log.Info("ui", $"connect {Mac.Format(address)}: link down, asking Windows to connect audio");
-                int hr = await Task.Run(() => NearbyNative.apu_bt_connect_audio(address), cancel.Token);
-                Log.Info("ui", $"connect {Mac.Format(address)}: connect audio hr=0x{hr:X8}, waiting for link");
-                try
-                {
-                    await link.Task.WaitAsync(PageRetryAfter, cancel.Token);
-                }
-                catch (TimeoutException)
-                {
-                    cancel.CancelAfter(LinkWait);
-                    hr = await Task.Run(() => NearbyNative.apu_bt_connect_audio(address), cancel.Token);
-                    Log.Info("ui", $"connect {Mac.Format(address)}: no link after {PageRetryAfter.TotalSeconds:0} s, connect audio again hr=0x{hr:X8}");
-                }
-                await link.Task.WaitAsync(cancel.Token);
-                Log.Info("ui", $"connect {Mac.Format(address)}: link up");
-            }
-            else
-            {
-                Log.Info("ui", $"connect {Mac.Format(address)}: link already up");
-            }
+            bool linked = _connections.IsLinkUp(address);
+            if (!await _connections.Playback.EnsureAsync(address, linked, cancel.Token)) return false;
+            if (!_connections.IsLinkUp(address)) await link.Task.WaitAsync(cancel.Token);
+            cancel.Token.ThrowIfCancellationRequested();
             // Off the UI thread: the attach waits up to 10 s for the service's answer.
-            if (_connections.Session?.Address == address || await Task.Run(() => _connections.ConnectAsync(address)))
-            {
-                Log.Info("ui", $"connect {Mac.Format(address)}: attached");
-                return true;
-            }
-            // The connection manager may still be attaching this pair on its own after the link-up event.
-            Log.Info("ui", $"connect {Mac.Format(address)}: ConnectAsync false, waiting for an attach until the deadline");
-            await attached.Task.WaitAsync(cancel.Token);
-            Log.Info("ui", $"connect {Mac.Format(address)}: attached by the connection manager");
-            return true;
+            if (_connections.Session?.Address != address &&
+                !await Task.Run(() => _connections.ConnectAsync(address), cancel.Token).WaitAsync(cancel.Token))
+                await attached.Task.WaitAsync(cancel.Token);
+            return _connections.IsLinkUp(address) && _connections.ShownSession?.Address == address &&
+                await _connections.Playback.ReadAsync(address, cancel.Token) == true;
         }
         catch (OperationCanceledException)
         {
-            bool attachedNow = _connections.Session?.Address == address;
-            Log.Info("ui", $"connect {Mac.Format(address)}: timed out or cancelled, attached={attachedNow}, linkUp={Find(address)?.LinkUp}");
-            return attachedNow;
+            Log.Info("ui", $"connect {Mac.Format(address)}: timed out or cancelled");
+            return false;
         }
         finally
         {
@@ -359,6 +338,7 @@ internal sealed partial class TrayApp
     {
         if (!_connecting.Contains(address))
         {
+            if (_checkingPlayback && _session?.Address == address) Disconnect(address, reconnect: false);
             return;
         }
         Log.Info("ui", $"connect {Mac.Format(address)}: cancel requested");

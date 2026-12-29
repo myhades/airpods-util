@@ -5,6 +5,66 @@ using AirPodsUtility.Host.Audio;
 using AirPodsUtility.Host.Core;
 using AirPodsUtility.Host.Ui;
 
+static async Task TestPlaybackAsync(CancellationToken ct)
+{
+    const ulong address = 123;
+    bool? active = false;
+    int requests = 0;
+    var render = new PlaybackEndpoints(id => id == address ? active : true, id =>
+    {
+        if (id != address) throw new InvalidOperationException("Wrong device");
+        Interlocked.Increment(ref requests);
+        return 0;
+    });
+    async Task WaitForRequest()
+    {
+        while (Volatile.Read(ref requests) == 0) await Task.Delay(1, ct);
+    }
+
+    var warm = render.EnsureAsync(address, true, ct);
+    await WaitForRequest();
+    render.Notify(); // Another endpoint changed. An accepted request is not an active endpoint.
+    await Task.Delay(25, ct);
+    if (warm.IsCompleted) throw new InvalidOperationException("Premature connected state");
+    active = true;
+    render.Notify();
+    if (!await warm || !await render.EnsureAsync(address, true, ct) || requests != 1)
+        throw new InvalidOperationException("Warm link recovery or redundant request");
+    var unplug = render.WaitAsync(address, false, TimeSpan.FromSeconds(1), ct);
+    active = false;
+    render.Notify();
+    if (!await unplug) throw new InvalidOperationException("Missed render unplug");
+    var passive = render.WaitAsync(address, true, Timeout.InfiniteTimeSpan, ct);
+    render.Notify();
+    await Task.Delay(25, ct);
+    if (passive.IsCompleted || requests != 1) throw new InvalidOperationException("Reattached while audio was off");
+    active = true;
+    render.Notify();
+    if (!await passive || requests != 1) throw new InvalidOperationException("Missed external reconnect");
+    active = false;
+    requests = 0;
+    var retry = new PlaybackEndpoints(_ => active, _ =>
+    {
+        if (++requests == 2) active = true;
+        return -1; // Endpoint state wins even if a concurrent OS reconnect won the race.
+    });
+    if (!await retry.EnsureAsync(address, false, ct, coldMs: 20) || requests != 2)
+        throw new InvalidOperationException("Cold retry failed");
+    active = null;
+    requests = 0;
+    if (await render.EnsureAsync(address, true, ct, warmMs: 15, retryMs: 15) || requests != 2)
+        throw new InvalidOperationException("Missing endpoint treated as success");
+    using var cancel = CancellationTokenSource.CreateLinkedTokenSource(ct);
+    requests = 0;
+    var cancelled = render.EnsureAsync(address, true, cancel.Token);
+    await WaitForRequest();
+    cancel.Cancel();
+    try { await cancelled; throw new InvalidOperationException("Cancellation ignored"); }
+    catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
+    if (requests != 1) throw new InvalidOperationException("Retried after cancellation");
+    Console.WriteLine("Passed render activation, unplug, unrelated events, bounded retries and cancellation");
+}
+
 // Simulate the service with a private message-mode pipe. Never connect to the radio.
 static async Task TestChannelAsync(SettingsStore store, CancellationToken ct)
 {
@@ -195,6 +255,7 @@ try
             File.ReadAllText(file).Contains("\"mic\"", StringComparison.Ordinal))
             throw new InvalidOperationException("Offline preferences did not round-trip");
     }
+    await TestPlaybackAsync(timeout.Token);
     await TestChannelAsync(store, timeout.Token);
     Console.WriteLine("Passed offline settings, microphone and independent tray/overlay preferences");
 }

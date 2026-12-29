@@ -55,6 +55,8 @@ public sealed class ConnectionManager : IAsyncDisposable
     // Serializes every attach/detach decision; _session writes, _retries, _retrySerial and _disposed are guarded by it.
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly Dictionary<ulong, AttachRetry> _retries = [];
+    // Under _gate, only for retained links after a confirmed audio disconnect.
+    private readonly Dictionary<ulong, CancellationTokenSource> _renderReturns = [];
     // The pairs with a pending retry, for readers without the gate (the UI): changed only with _retries.
     private readonly System.Collections.Concurrent.ConcurrentDictionary<ulong, byte> _retrying = new();
     // Guards _idle and _linkDownWaits (read by GetDevices and the CM notification thread without the gate).
@@ -73,6 +75,7 @@ public sealed class ConnectionManager : IAsyncDisposable
     }
 
     public SettingsStore Settings { get; }
+    internal PlaybackEndpoints Playback { get; } = new();
 
     public AapSession? Session => Volatile.Read(ref _session);
 
@@ -230,6 +233,7 @@ public sealed class ConnectionManager : IAsyncDisposable
     {
         ulong address;
         Task linkDown;
+        CancellationToken resume;
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -244,6 +248,8 @@ public sealed class ConnectionManager : IAsyncDisposable
             RemoveRetryLocked(address);
             linkDown = WaitForLinkDown(address);
             SetIdle(address, IdleReason.UserDisconnected, "user disconnect");
+            _renderReturns[address] = new CancellationTokenSource();
+            resume = _renderReturns[address].Token;
             await DetachLocked("user disconnect").ConfigureAwait(false);
             AttachOtherUpLocked(address);
         }
@@ -254,7 +260,7 @@ public sealed class ConnectionManager : IAsyncDisposable
         bool accepted = false;
         try
         {
-            // Checked again before attempt 2: a lid open or Connect within the wait clears the flag, and a second
+            // Checked again before attempt 2: a Connect within the wait clears the flag, and a second
             // request would drop the link the user just reconnected.
             for (int attempt = 1; attempt <= 2 && _link.IsUp(address) && GetIdle(address) == IdleReason.UserDisconnected; attempt++)
             {
@@ -264,16 +270,24 @@ public sealed class ConnectionManager : IAsyncDisposable
                 {
                     continue;
                 }
-                accepted = true;
-                try
+                // Windows often drops only A2DP. Do not spend six seconds waiting for
+                // the shared ACL or send a late second disconnect after render went away.
+                using var wait = new CancellationTokenSource();
+                Task<bool> unplugged = Playback.WaitAsync(address, false, DisconnectTimeout, wait.Token);
+                if (await Task.WhenAny(linkDown, unplugged).ConfigureAwait(false) == linkDown)
                 {
-                    await linkDown.WaitAsync(DisconnectTimeout).ConfigureAwait(false);
+                    wait.Cancel();
+                    accepted = true;
                     break;
                 }
-                catch (TimeoutException)
+                if (await unplugged.ConfigureAwait(false))
                 {
-                    Log.Info("conn", $"DisconnectAsync {Mac.Format(address)}: link still up {DisconnectTimeout.TotalSeconds} s after attempt {attempt}");
+                    Log.Info("playback", $"{Mac.Format(address)}: render inactive after disconnect");
+                    _ = WatchRenderReturnAsync(address, resume);
+                    accepted = true;
+                    break;
                 }
+                Log.Warn("conn", $"DisconnectAsync {Mac.Format(address)}: render still active after attempt {attempt}");
             }
         }
         finally
@@ -289,7 +303,7 @@ public sealed class ConnectionManager : IAsyncDisposable
         {
             return true;
         }
-        // Both requests rejected: the pair is still connected; show its real state.
+        // The pair is still connected. Restore the actual state.
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
@@ -354,6 +368,12 @@ public sealed class ConnectionManager : IAsyncDisposable
         try
         {
             _disposed = true;
+            foreach (var resume in _renderReturns.Values)
+            {
+                resume.Cancel();
+                resume.Dispose();
+            }
+            _renderReturns.Clear();
             _retries.Clear();
             _retrying.Clear();
             if (_session is not null)
@@ -558,28 +578,34 @@ public sealed class ConnectionManager : IAsyncDisposable
 
     private bool CanRetry(ulong address) => _link.IsUp(address) && GetIdle(address) != IdleReason.UserDisconnected;
 
-    /// <summary>
-    /// Case lid opened or a bud left the case: as on iPhone and Mac, a held-back pair whose link is up is attached.
-    /// Called on the BLE thread; returns at once.
-    /// </summary>
+    // A first BLE advert can look like a lid opening immediately after Disconnect.
+    // Only resume a manually disconnected pair when Windows restores its audio.
+    private async Task WatchRenderReturnAsync(ulong address, CancellationToken ct)
+    {
+        try
+        {
+            await Playback.WaitAsync(address, true, Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
+            await ReleaseIdleAsync(address, IdleReason.UserDisconnected, "render restored", ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
     public void OnCaseOpened(ulong address)
     {
-        if (GetIdle(address) != IdleReason.None && _link.IsUp(address))
+        if (GetIdle(address) == IdleReason.AttachGaveUp && _link.IsUp(address))
         {
-            _ = Task.Run(() => ReleaseOnCaseOpenedAsync(address));
+            _ = Task.Run(() => ReleaseIdleAsync(address, IdleReason.AttachGaveUp, "lid opened or bud out of case"));
         }
     }
 
-    private async Task ReleaseOnCaseOpenedAsync(ulong address)
+    private async Task ReleaseIdleAsync(ulong address, IdleReason expected, string why, CancellationToken ct = default)
     {
-        await _gate.WaitAsync().ConfigureAwait(false);
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_disposed || GetIdle(address) == IdleReason.None || !_link.IsUp(address))
-            {
+            if (_disposed || ct.IsCancellationRequested || GetIdle(address) != expected || !_link.IsUp(address))
                 return;
-            }
-            SetIdle(address, IdleReason.None, "lid opened or bud out of case");
+            SetIdle(address, IdleReason.None, why);
         }
         finally
         {
@@ -991,6 +1017,11 @@ public sealed class ConnectionManager : IAsyncDisposable
             {
                 _idle[address] = reason;
             }
+        }
+        if (previous == IdleReason.UserDisconnected && _renderReturns.Remove(address, out var resume))
+        {
+            resume.Cancel();
+            resume.Dispose();
         }
         Log.Info("conn", $"{Mac.Format(address)}: idle {previous} -> {reason} ({why})");
         DevicesChanged?.Invoke();

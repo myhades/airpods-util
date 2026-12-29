@@ -331,23 +331,26 @@ internal static unsafe partial class Native
     /// Install date of the device's present BTHENUM\DEV_&lt;MAC&gt; entry; re-pairing creates a new entry and date.
     /// With entries on several radios, uses the one of the connected radio; null when none applies or it has no date.
     /// </summary>
-    public static DateTime? GetDeviceInstallDate(ulong address)
+    public static DateTime? GetDeviceInstallDate(ulong address) =>
+        PresentEntry(address) is uint entry ? ReadFileTime(entry, FirstInstallDate) ?? ReadFileTime(entry, InstallDate) : null;
+
+    private static uint? PresentEntry(ulong address)
     {
         List<uint> entries = GetPresentDevNodes($"BTHENUM\\DEV_{address:X12}\\");
-        if (entries.Count == 0)
-        {
-            return null;
-        }
-        uint entry = entries[0];
-        if (entries.Count > 1)
-        {
-            if (GetConnectedEntry(address, entries) is not { } connected)
-            {
-                return null;
-            }
-            entry = connected;
-        }
-        return ReadFileTime(entry, FirstInstallDate) ?? ReadFileTime(entry, InstallDate);
+        return entries.Count switch { 0 => null, 1 => entries[0], _ => GetConnectedEntry(address, entries) };
+    }
+
+    // DEVPKEY_Device_ContainerId and PKEY_Device_ContainerId are the same property.
+    internal static readonly Guid ContainerFormat = new("8c7ed206-3f8a-4827-b3ab-ae9e1faefc6c");
+
+    internal static Guid? DeviceContainer(ulong address)
+    {
+        if (PresentEntry(address) is not uint entry) return null;
+        var key = new DevPropKey { FmtId = ContainerFormat, Pid = 2 };
+        Guid value;
+        uint size = (uint)sizeof(Guid);
+        return CM_Get_DevNode_Property(entry, key, out uint type, (byte*)&value, ref size, 0) == CrSuccess
+            && type == 0x0D && size == sizeof(Guid) && value != Guid.Empty ? value : null;
     }
 
     /// <summary>Whether any of the device's entries, present or not (one per radio used), has install date <paramref name="date"/>.</summary>

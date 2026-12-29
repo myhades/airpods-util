@@ -191,13 +191,13 @@ internal sealed partial class TrayApp
     private async Task ConnectionAsync(ulong address, List<string> group)
     {
         if (Find(address) == null) return;
-        // An ACL link can still be up just after a disconnect. Only a session is an active pair.
-        bool connected = _connections.Session?.Address == address;
+        bool attached = _connections.ShownSession?.Address == address;
+        bool connected = attached && _connectedAddress == address;
         bool pending = _connecting.Contains(address) ||
             _offerByAddress.TryGetValue(address, out var offer) && offer.State == OfferState.Connecting;
         bool toggle = Hotkeys.IsToggle(group);
         bool connect = toggle ? !connected && !pending : group[0].EndsWith(".on", StringComparison.Ordinal);
-        if (!pending && connected && (toggle || connect) &&
+        if (!pending && attached && (toggle || connect) &&
             _connections.Session is { State.Status: SessionStatus.Ready, State.BudRoleSeen: true } pair &&
             pair.Address == address)
         {
@@ -218,7 +218,7 @@ internal sealed partial class TrayApp
         }
         if (connect && !connected && !pending) await ConnectCoreAsync(address);
         else if (!connect && pending) Cancel(address);
-        else if (!connect && connected) Disconnect(address, reconnect: false);
+        else if (!connect && attached) Disconnect(address, reconnect: false);
     }
 
     // Called from Flush: remembers the attached pair's previous listening and mic mode.
