@@ -15,6 +15,8 @@ internal sealed class Banner : Window
     private readonly DispatcherTimer _deadline = new();
     private int _queued;
     private readonly Stopwatch _motion = new();
+    // Independent of the dwell timer, which restarts on a new status.
+    private readonly Stopwatch _contentClock = Stopwatch.StartNew();
     private bool _running, _rendering, _animate;
     private readonly Windows.UI.ViewManagement.UISettings _settings = new();
     private JsonObject? _last;
@@ -23,17 +25,22 @@ internal sealed class Banner : Window
     private int _revision;
     private bool _closed, _play, _ready, _holdOnly;
     private bool _fromBottom;
-    private double _entryOffset, _blendAt;
+    private double _entryOffset;
+    private double? _clickedAt;
+    private (double Scale, double Y, double Alpha, float Focus) _exitPose;
+    private JsonObject? _afterExit;
+    private StatusHud.Content _shown;
+    private bool _dismissed;
     private (double Scale, double Y, double Alpha, float Focus)? _resume;
-    private byte[]? _ink, _target;
-    private InkTransition? _blend;
+    private InkTransition? _ink;
     private double _scale = 1, _dy, _opacity;
     // A listening-mode change starts to dismiss at four seconds. Keep the
     // longer connection and battery notifications on their original schedule.
-    private int ExitStart => _last?.S("kind") == "listening" ? 4000 : 8533;
-    private int Lifetime => _animate ? ExitStart + StatusHud.FadeOutMs : Math.Min(ExitStart, 8100);
+    private int _dwell;
+    private double ExitStart => _clickedAt ?? _dwell;
+    private double Lifetime => _animate ? ExitStart + StatusHud.FadeOutMs : Math.Min(ExitStart, 8100);
     // Wake ahead of the exit so timer granularity cannot skip its first frames.
-    private int ExitWake => ExitStart - 32;
+    private double ExitWake => ExitStart - 32;
 
     internal Banner()
     {
@@ -49,12 +56,7 @@ internal sealed class Banner : Window
                 if (_running && !_rendering) Refresh();
             });
         });
-        _glass.Click = () => queue.TryEnqueue(() =>
-        {
-            if (_last?.S("kind") != "moved" || !_ready) return;
-            Send(new { type = "takeBack", id = _last.S("id") });
-            Finish();
-        });
+        _glass.Click = () => queue.TryEnqueue(DismissArrow);
         _deadline.Tick += (_, _) =>
         {
             _deadline.Stop();
@@ -71,6 +73,25 @@ internal sealed class Banner : Window
             StopClock();
             _glass.Dispose();
         };
+    }
+
+    private void DismissArrow()
+    {
+        if (_closed || _dismissed || !_ready || _last?.S("kind") != "moved" || _shown.Accessory != "return") return;
+        _dismissed = true;
+        _glass.Actionable = false;
+        ++_revision;
+        Send(new { type = "takeBack", id = _last.S("id") });
+        if (!_animate) { Finish(); return; }
+        if (_motion.Elapsed.TotalMilliseconds < ExitStart)
+        {
+            _exitPose = (_scale, _dy, _opacity, _glass.Focus);
+            _clickedAt = _motion.Elapsed.TotalMilliseconds;
+        }
+        _motion.Start();
+        _deadline.Stop();
+        _running = true;
+        Refresh();
     }
 
     private void StartClock()
@@ -106,7 +127,7 @@ internal sealed class Banner : Window
         // for its exit and also bounds its lifetime if rendering is suspended.
         bool entering = _animate && !_holdOnly && ms + _entryOffset < StatusHud.FadeInMs;
         bool exiting = _animate && ms >= ExitWake;
-        bool active = entering || exiting || _blend != null;
+        bool active = entering || exiting || _ink is { Active: not InkPart.None };
         if (active == _rendering && _deadline.IsEnabled) return;
         SetRendering(active);
         double until = !_animate || exiting ? Lifetime : ExitWake;
@@ -141,13 +162,17 @@ internal sealed class Banner : Window
             _glass.Focus = start.Focus + (1 - start.Focus) * (float)progress;
             if (progress >= 1) _resume = null;
         }
-        if (_blend != null)
+        if (exit && _clickedAt.HasValue)
         {
-            double elapsed = _motion.Elapsed.TotalMilliseconds - _blendAt;
-            foreground = _blend.At(elapsed);
-            if (elapsed >= InkTransition.Duration) _blend = null;
+            // A click during entry starts at the last presented pose.
+            double remaining = (_scale - .9) / .1;
+            _scale = .9 + (_exitPose.Scale - .9) * remaining;
+            _dy = _exitPose.Y * remaining + (_fromBottom ? 3.6 : -3.6) * (1 - remaining);
+            _opacity *= _exitPose.Alpha;
+            _glass.Focus = _exitPose.Focus;
         }
-        if (foreground != null) _ink = foreground;
+        if (_ink is { Active: not InkPart.None })
+            foreground = _ink.At(_contentClock.Elapsed.TotalMilliseconds, settle: exit);
         _glass.Present(foreground, _scale, _dy, _opacity);
         if (_play && (exit || ms < StatusHud.FadeInMs))
             (exit ? _exitFrames : _entryFrames).Add(_motion.Elapsed.TotalMilliseconds);
@@ -225,13 +250,17 @@ internal sealed class Banner : Window
         ++_revision;
         _ready = _holdOnly = _play = false;
         _last = null;
-        _ink = _target = null;
-        _blend = null;
+        _ink = null;
+        _clickedAt = null;
+        _dismissed = false;
         _resume = null;
         _entryOffset = 0;
         _key = null;
         _root.Children.Clear();
         _glass.Dispose();
+        var next = _afterExit;
+        _afterExit = null;
+        if (next != null && !_closed) Receive(next);
     }
 
     internal (int, int, byte[]) Snapshot()
@@ -306,10 +335,27 @@ internal sealed class Banner : Window
             Frame(message.N("ms"), message.B("exit"));
             return;
         }
+        if (Capture && type == "testInk")
+        {
+            Send(new { type = "ink", active = _ink?.Active.ToString(), detail = _shown.Detail });
+            return;
+        }
+        if (Capture && type == "testArrow") { DismissArrow(); return; }
+        if (_dismissed)
+        {
+            // A fast handoff can confirm before the 550 ms click exit ends.
+            if (type == "status") _afterExit = message;
+            if (type == "battery" && _afterExit != null && _afterExit.S("id") == message.S("id"))
+                _afterExit["battery"] = message["battery"]?.DeepClone();
+            return;
+        }
         if (type == "battery")
         {
             if (_last == null || _last.S("id") != message.S("id") || _last.S("kind") is "lowBattery" or "disconnected" or "moved") return;
+            var prior = StatusHud.Describe(_last);
             _last["battery"] = message["battery"]?.DeepClone();
+            if (prior == StatusHud.Describe(_last) || _ready && _running && _motion.Elapsed.TotalMilliseconds >= ExitStart)
+                return;
         }
         else if (type == "status")
         {
@@ -336,7 +382,8 @@ internal sealed class Banner : Window
         AppWindow.ResizeClient(new(width, height));
         AppWindow.Move(new(-16000, -16000));
         _root.Children.Clear();
-        _root.Children.Add(StatusHud.Create(_last, light));
+        var content = StatusHud.Describe(_last);
+        _root.Children.Add(StatusHud.Create(content, light));
         if (!_ready) AppWindow.Show(false);
         _root.UpdateLayout();
         var bitmap = new RenderTargetBitmap();
@@ -346,36 +393,41 @@ internal sealed class Banner : Window
             var buffer = await bitmap.GetPixelsAsync();
             if (_closed || revision != _revision) return;
             var ink = Resolve(buffer.ToArray(), bitmap.PixelWidth, bitmap.PixelHeight, width, height, light, _last.S("kind") == "moved");
-            if (_key != (x, y, width, height, light))
+            _glass.VectorButton = content.Accessory == "return";
+            if (_glass.VectorButton) ReturnArrow.Paint(ink, width, height);
+            bool newSurface = _key != (x, y, width, height, light);
+            if (newSurface)
             {
                 _glass.Dispose();
                 _glass.Start(x, y, width, height, light);
                 _key = (x, y, width, height, light);
             }
             _animate = Capture ? _play : _settings.AnimationsEnabled;
+            double previous = _motion.Elapsed.TotalMilliseconds;
+            bool settled = _ready && (_holdOnly || previous + _entryOffset >= StatusHud.FadeInMs) &&
+                previous < ExitStart;
             if (!_ready || type == "status" || !_running)
             {
-                double oldTime = _motion.Elapsed.TotalMilliseconds;
-                bool continueEntry = _ready && !_holdOnly && oldTime + _entryOffset < StatusHud.FadeInMs;
-                _entryOffset = continueEntry ? oldTime + _entryOffset : 0;
+                bool continueEntry = _ready && !_holdOnly && previous + _entryOffset < StatusHud.FadeInMs;
+                _entryOffset = continueEntry ? previous + _entryOffset : 0;
                 _holdOnly = _ready && !continueEntry && _opacity >= .9999 && _scale >= .9999;
                 if (!continueEntry)
                     _resume = _ready && !_holdOnly ? (_scale, _dy, _opacity, _glass.Focus) : null;
-                _blendAt -= oldTime;
+                _dwell = _last.S("kind") == "listening" ? 4000 : 8533;
                 _motion.Restart();
             }
-            if (_target == null || !_target.AsSpan().SequenceEqual(ink))
-            {
-                _blend = _animate && _ink?.Length == ink.Length
-                    ? new InkTransition(_ink, ink, width, height) : null;
-                _target = ink;
-                _blendAt = _motion.Elapsed.TotalMilliseconds;
-            }
-            _glass.Actionable = _last.S("kind") == "moved" && !Capture;
             double time = _motion.Elapsed.TotalMilliseconds;
+            double now = _contentClock.Elapsed.TotalMilliseconds;
+            if (newSurface || _ink == null)
+                _ink = new InkTransition(ink, width, height);
+            else
+                _ink.Update(ink, _shown.Changes(content), now,
+                    _animate && settled && time + InkTransition.Duration <= ExitStart);
+            _shown = content;
+            _glass.Actionable = content.Accessory == "return" && !Capture;
             bool leaving = _animate && time >= ExitStart;
             Frame(leaving ? time - ExitStart : _animate && !_holdOnly ? time + _entryOffset : StatusHud.FadeInMs,
-                leaving, _blend == null ? ink : null);
+                leaving, _ink.Frame);
             _ready = true;
             if (!Capture || _play || StatusGlass.Measure) StartClock();
             if (StatusGlass.Measure) Send(new { type = "running", x, y, width, height });

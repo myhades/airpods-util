@@ -6,6 +6,7 @@ internal sealed class StatusGlass : IDisposable
 {
     internal delegate void MaterialReady();
     private readonly MaterialReady? _notify;
+    internal bool VectorButton { get; set; }
     internal bool Actionable { get; set; }
     internal Action? Click { get; set; }
     private MaterialReady? _click;
@@ -33,7 +34,7 @@ internal sealed class StatusGlass : IDisposable
     [DllImport("StatusGlass", ExactSpelling = true)]
     private static extern void GlassStop(nint renderer, out Statistics statistics);
     [DllImport("StatusGlass", ExactSpelling = true)]
-    private static extern int GlassPresent(nint renderer, byte[]? foreground, float scale, float y, int alpha, float focus, [Out] byte[]? preview);
+    private static extern int GlassPresent(nint renderer, byte[]? foreground, float scale, float y, int alpha, float focus, [Out] byte[]? preview, int vectorButton);
 
     private int _length;
     public void Start(int x, int y, int w, int h, bool light, bool testBar = false)
@@ -57,7 +58,7 @@ internal sealed class StatusGlass : IDisposable
             _enabled = enable;
         }
         Marshal.ThrowExceptionForHR(GlassPresent(_renderer, foreground, (float)scale, (float)y,
-            (int)Math.Round(255 * Math.Clamp(opacity, 0, 1)), Focus, preview));
+            (int)Math.Round(255 * Math.Clamp(opacity, 0, 1)), Focus, preview, VectorButton ? 1 : 0));
     }
 
     public void Dispose()

@@ -72,11 +72,36 @@ internal static class StatusHud
             Math.Clamp(y, work.Y, work.Y + Math.Max(0, work.Height - height)));
     }
 
-    public static Grid Create(JsonObject status, bool light)
+    // Compare the values actually shown, independent of packet type, device
+    // telemetry, and subpixel differences between two WinUI rasterizations.
+    internal readonly record struct Content(bool Max, string Name, string Detail, string Accessory, int? Percent)
     {
-        string name = status.S("name"), detail = status.S("detail");
-        bool max = status.S("art") == "max";
-        int? low = status.S("kind") == "lowBattery" ? status.N("pct") : null;
+        public InkPart Changes(Content next) =>
+            (Max != next.Max ? InkPart.Art : 0) |
+            (Name != next.Name ? InkPart.Title : 0) |
+            (Detail != next.Detail ? InkPart.Detail : 0) |
+            (Accessory != next.Accessory || Percent != next.Percent ? InkPart.Accessory : 0);
+    }
+
+    internal static Content Describe(JsonObject status)
+    {
+        string kind = status.S("kind");
+        int? pct = kind switch
+        {
+            "disconnected" or "moved" => null,
+            "lowBattery" => status.N("pct"),
+            _ => EarbudPercent(status["battery"])
+        };
+        string accessory = kind == "moved" ? "return" :
+            pct != null || kind == "listening" ? "gauge" : "";
+        return new(status.S("art") == "max", status.S("name"), status.S("detail"), accessory, pct);
+    }
+
+    public static Grid Create(JsonObject status, bool light) => Create(Describe(status), light);
+
+    internal static Grid Create(Content content, bool light)
+    {
+        var (max, name, detail, accessory, percent) = content;
         var row = new Grid { Height = Height, UseLayoutRounding = false };
         FrameworkElement picture = max ? Icon("\uE7F6", 22) : new HudBuds { Width = 20, Height = 25, UseLayoutRounding = false };
         picture.HorizontalAlignment = HorizontalAlignment.Left;
@@ -86,25 +111,12 @@ internal static class StatusHud
         lines.Children.Add(Text(name, 12.75, 600, 1, -8.0, light));
         lines.Children.Add(Text(detail, 12.75, 400, light ? .63 : .303, 8.15, light));
         row.Children.Add(lines);
-        if (status.S("kind") == "moved")
-        {
-            // Apple AirPods User Guide, Return Headphone Connection artwork
-            // https://ipcdn-web.apple.com/assets/v2/web/eed73747-27d5-4a7d-926b-931459914213
-            using var png = typeof(StatusHud).Assembly.GetManifestResourceStream("ReturnHeadphones.png")!;
-            using var input = png.AsRandomAccessStream();
-            var icon = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
-            icon.SetSource(input);
-            row.Children.Add(new Image { Width = 30, Height = 30, Margin = new(0, 0, 11, 0),
-                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
-                Source = icon, UseLayoutRounding = false });
-            return row;
-        }
-        if (status.S("kind") == "disconnected" ||
-            (status.S("kind") == "connected" && EarbudPercent(status["battery"]) == null)) return row;
+        // The return button is drawn at the output resolution after Resolve.
+        if (accessory != "gauge") return row;
         var indicator = new ContentControl
         {
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
-            Margin = new(0, 0, 8, 0), Content = Gauge(status["battery"], light, low)
+            Margin = new(0, 0, 8, 0), Content = Gauge(percent, light)
         };
         row.Children.Add(indicator);
         return row;
@@ -113,10 +125,8 @@ internal static class StatusHud
     private static int? EarbudPercent(JsonNode? cells) =>
         new[] { "left", "right", "headphone" }.Select(k => cells?[k]?["pct"]?.GetValue<int>()).Min();
 
-    public static FrameworkElement Gauge(JsonNode? cells, bool light, int? low = null)
+    private static FrameworkElement Gauge(int? pct, bool light)
     {
-        // The protocol reports individual cells. Never use the case level as the earbud reading.
-        int? pct = low ?? EarbudPercent(cells);
         var circle = new Grid { Width = 36, Height = 36 };
         var ink = new SolidColorBrush(pct <= 20 ? Windows.UI.Color.FromArgb(255, 255, 69, 58)
             : Windows.UI.Color.FromArgb(255, 47, 209, 88));

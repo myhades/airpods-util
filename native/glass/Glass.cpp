@@ -102,7 +102,7 @@ struct Layer {
         click = callback;
         if (hit) { DestroyWindow(hit); hit = nullptr; }
         if (!click) return S_OK;
-        int diameter = (h * 36 + 26) / 52;
+        int diameter = (h * 24 + 26) / 52;
         hit = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
             L"STATIC",L"",WS_POPUP,origin.x+w-(h+diameter)/2,origin.y+(h-diameter)/2,
             diameter,diameter,window,nullptr,GetModuleHandleW(nullptr),nullptr);
@@ -121,7 +121,7 @@ struct Layer {
     BYTE* bits{};
     POINT origin{};
     int w{},h{};
-    std::vector<BYTE> content, soft, flat, material;
+    std::vector<BYTE> content, flat, material;
     float lastScale = -1, lastY = 0, lastFocus = 1;
     int lastAlpha = -1;
     bool visible = false;
@@ -139,7 +139,6 @@ struct Layer {
         content.resize(4*w*h);
         flat.resize(4*w*h);
         material.resize(4*w*h);
-        soft.resize(4*w*h);
         // No non-client frame, redirection surface, activation, caption or class shadow.
         window = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW |
             WS_EX_TRANSPARENT | (hidden ? 0 : WS_EX_TOPMOST),L"STATIC",L"",WS_POPUP,
@@ -157,16 +156,18 @@ struct Layer {
         if (!original) throw HRESULT(E_FAIL);
     }
 
-    void setInk(const BYTE* ink) {
+    void setInk(const BYTE* ink, bool vectorButton) {
         memcpy(content.data(),ink,content.size());
-        // Cache a small binomial filter for the brief focus ramp, once per
-        // text change. Artwork and the live material keep their own sharpness.
+        // Sharpen the supersampled foreground once per change. Entry and
+        // exit only change pose and contrast, never blur the entire label.
         int step = std::max(1,(h+52)/104);
         int dx = step*4, dy = step*w*4;
+        // The return glyph already has area coverage at the target DPI.
+        int buttonStart = w - (h * 48 + 26) / 52;
         for (int i=dy+dx;i<4*w*h-dy-dx;++i) {
+            if (vectorButton && (i / 4) % w >= buttonStart) continue;
             auto row = [&](int p) { return ink[p-dx]+2*ink[p]+ink[p+dx]; };
             int blur = (row(i-dy)+2*row(i)+row(i+dy)+8)/16;
-            soft[i] = BYTE(blur);
             // Recover edge contrast lost in the XAML bitmap resampling. Limit
             // each channel to its local range to avoid halos on additive text.
             int v = ink[i];
@@ -221,7 +222,7 @@ struct Layer {
                 bool text = focus < 1 && u > .91f*h && u < w-.91f*h;
                 auto ink = [&](int c) {
                     float value = sample(content.data(),c);
-                    if (text) value = contrast*(value*focus+sample(soft.data(),c)*(1-focus));
+                    if (text) value *= contrast;
                     return value;
                 };
                 float remain = 1-ink(3)/255;
@@ -482,8 +483,8 @@ struct Renderer {
         changed = true;
     }
 
-    void present(const BYTE* foreground, float zoom, float dy, int alpha, float focus, BYTE* preview) {
-        if (foreground) layer.setInk(foreground);
+    void present(const BYTE* foreground, float zoom, float dy, int alpha, float focus, BYTE* preview, bool vectorButton) {
+        if (foreground) layer.setInk(foreground,vectorButton);
         bool update;
         {
             std::lock_guard lock(pixels);
@@ -575,9 +576,9 @@ extern "C" __declspec(dllexport) void GlassStop(Renderer* glass, Statistics* sta
 }
 
 extern "C" __declspec(dllexport) HRESULT GlassPresent(Renderer* glass, const BYTE* foreground,
-        float scale, float y, int alpha, float focus, BYTE* preview) noexcept {
+        float scale, float y, int alpha, float focus, BYTE* preview, int vectorButton) noexcept {
     try {
-        glass->present(foreground,scale,y,alpha,focus,preview);
+        glass->present(foreground,scale,y,alpha,focus,preview,vectorButton != 0);
         return S_OK;
     } catch (HRESULT hr) { return hr; } catch (...) { return E_FAIL; }
 }

@@ -29,7 +29,7 @@ function Assert-Reply($expected) {
     if ($reply.type -ne $expected) { throw "Expected $expected received $($read.Result)" }
     if ($expected -eq "setOverlayPosition" -and $reply.value -ne "taskbar") { throw $read.Result }
     if ($expected -eq "setOverlay" -and $reply.value -ne $false) { throw $read.Result }
-    if ($expected -eq "page") { return $reply }
+    if ($expected -in "page","ink","takeBack") { return $reply }
     if ($expected -eq "setHotkey" -and ($reply.name -ne "connection:1234567890AB.toggle" -or $reply.value.vk -ne 75 -or $reply.value.mods -ne 3)) {
         throw "Unexpected shortcut: $($read.Result)"
     }
@@ -258,6 +258,45 @@ foreach ($mode in @("main","notification","playback")) {
                     throw "Unexpected listening mode playback $short"
                 }
                 Write-Output "Listening mode playback $short"
+
+                $notice = @{type="status";kind="listening";name="AirPods";id="pair";detail="Adaptive";battery=$battery;play=$true}
+                Send-Frame $notice
+                Start-Sleep -Milliseconds 250
+                $notice.detail = "Transparency"
+                Send-Frame $notice
+                Start-Sleep -Milliseconds 160
+                Send-Frame @{type="testInk"}
+                $ink = Assert-Reply "ink"
+                if ($ink.active -ne "None" -or $ink.detail -ne "Transparency") { throw "Replacement during entry: $ink" }
+                Start-Sleep -Milliseconds 720
+                $notice.detail = "Adaptive"
+                Send-Frame $notice
+                Start-Sleep -Milliseconds 140
+                Send-Frame @{type="testInk"}
+                $ink = Assert-Reply "ink"
+                if ($ink.active -ne "Detail") { throw "Only the subtitle should change: $ink" }
+                Send-Frame @{type="battery";id="pair";battery=@{left=@{pct=52}}}
+                Start-Sleep -Milliseconds 140
+                Send-Frame @{type="testInk"}
+                $ink = Assert-Reply "ink"
+                if ($ink.active -ne "Detail, Accessory") { throw "Overlapping updates: $ink" }
+                Start-Sleep -Milliseconds 700
+                Send-Frame @{type="status";kind="moved";name="AirPods";id="pair";detail="Moved to Mac";play=$true}
+                Start-Sleep -Milliseconds 800
+                $click = [Diagnostics.Stopwatch]::StartNew()
+                Send-Frame @{type="testArrow"}
+                Send-Frame @{type="testArrow"}
+                if ((Assert-Reply "takeBack").id -ne "pair") { throw "Unexpected switch-back target" }
+                Send-Frame @{type="status";kind="connected";name="AirPods";detail="Connected";play=$true}
+                $exit = Assert-Reply "motionComplete"
+                if ($exit.exit -lt 2 -or $click.ElapsedMilliseconds -lt 520 -or $click.ElapsedMilliseconds -gt 1200) {
+                    throw "Arrow should dismiss via the regular exit: $exit"
+                }
+                Start-Sleep -Milliseconds 220
+                Send-Frame @{type="testInk"}
+                $ink = Assert-Reply "ink"
+                if ($ink.active -ne "None" -or $ink.detail -ne "Connected") { throw "Queued confirmation: $ink" }
+                Write-Output "Verified per-element transitions, click dismissal and queued handoff confirmation"
             }
         }
         $child.StandardInput.Close()

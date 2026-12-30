@@ -2,6 +2,9 @@ using System.Numerics;
 
 namespace AirPodsUtility;
 
+[Flags]
+internal enum InkPart { None = 0, Art = 1, Title = 2, Detail = 4, Accessory = 8 }
+
 // SwiftUI blurReplace(.downUp), measured with two 64 x 14 pt markers on
 // macOS at 2x, 60 Hz. Opacity is integrated coverage / scaled marker area.
 // Centroids move 10% toward the element centre. Blur is the edge spread in
@@ -24,53 +27,82 @@ internal sealed class InkTransition
     }
 
     private readonly int _width, _height;
-    private readonly byte[] _from, _to, _frame;
-    private readonly Vector4[] _scaled, _temp, _mix;
-    private readonly List<(int X, int Y, int W, int H)> _parts = [];
+    private readonly byte[] _frame;
+    private byte[] _from = [], _to = [];
+    internal byte[] Frame => _frame;
+    private Vector4[] _scaled = [], _temp = [], _mix = [];
+    private readonly (InkPart Part, int X, int Y, int W, int H)[] _parts;
+    private readonly double[] _started = new double[4];
 
-    internal InkTransition(byte[] from, byte[] to, int width, int height, bool single = false)
+    internal InkTransition(byte[] pixels, int width, int height)
     {
         _width = width;
         _height = height;
-        _from = from;
-        _to = to;
-        _frame = (byte[])to.Clone();
-        void Add(int x, int y, int w, int h)
-        {
-            for (int j = y; j < y + h; j++)
-            {
-                int p = (j * width + x) * 4;
-                if (from.AsSpan(p, w * 4).SequenceEqual(to.AsSpan(p, w * 4))) continue;
-                _parts.Add((x, y, w, h));
-                return;
-            }
-        }
-        if (single) Add(0, 0, width, height);
-        else
-        {
-            int side = (int)Math.Round(height * 48d / 52), half = height / 2;
-            Add(0, 0, side, height);
-            Add(side, 0, width - side * 2, half);
-            Add(side, half, width - side * 2, height - half);
-            Add(width - side, 0, side, height);
-        }
-        int count = _parts.Count == 0 ? 0 : _parts.Max(p => p.W * p.H);
-        _scaled = new Vector4[count];
-        _temp = new Vector4[count];
-        _mix = new Vector4[count];
+        _frame = pixels;
+        int side = (int)Math.Round(height * 48d / 52), half = height / 2;
+        _parts = [
+            (InkPart.Art, 0, 0, side, height),
+            (InkPart.Title, side, 0, width - side * 2, half),
+            (InkPart.Detail, side, half, width - side * 2, height - half),
+            (InkPart.Accessory, width - side, 0, side, height)
+        ];
     }
 
-    internal bool Changed => _parts.Count > 0;
-    internal byte[] At(double milliseconds, float? density = null)
+    internal InkPart Active { get; private set; }
+
+    // Only retarget the changed regions. An overlapping battery report must
+    // neither restart a subtitle transition nor replace any stationary pixels.
+    internal void Update(byte[] pixels, InkPart changes, double now, bool animate)
     {
-        if (milliseconds <= 0) return _from;
-        if (milliseconds >= Duration) return _to;
-        float progress = Sample(Opacity, (float)milliseconds * .06f);
-        foreach (var (x, y, w, h) in _parts)
+        for (int n = 0; n < _parts.Length; ++n)
         {
+            var (part, x, y, w, h) = _parts[n];
+            if ((changes & part) == 0) continue;
+            if (animate && _from.Length == 0)
+            {
+                _from = new byte[pixels.Length];
+                _to = new byte[pixels.Length];
+            }
+            for (int j = y; j < y + h; j++)
+            {
+                int p = (j * _width + x) * 4;
+                if (animate) Array.Copy(_frame, p, _from, p, w * 4);
+                Array.Copy(pixels, p, animate ? _to : _frame, p, w * 4);
+            }
+            if (!animate) { Active &= ~part; continue; }
+            _started[n] = now;
+            Active |= part;
+            if (w * h > _scaled.Length)
+            {
+                _scaled = new Vector4[w * h];
+                _temp = new Vector4[w * h];
+                _mix = new Vector4[w * h];
+            }
+        }
+    }
+
+    internal byte[] At(double now, bool settle = false)
+    {
+        for (int n = 0; n < _parts.Length; ++n)
+        {
+            var (part, x, y, w, h) = _parts[n];
+            if ((Active & part) == 0) continue;
+            double milliseconds = now - _started[n];
+            if (settle || milliseconds >= Duration)
+            {
+                for (int j = y; j < y + h; j++)
+                {
+                    int p = (j * _width + x) * 4;
+                    Array.Copy(_to, p, _frame, p, w * 4);
+                }
+                Active &= ~part;
+                continue;
+            }
+            if (milliseconds <= 0) continue;
+            float progress = Sample(Opacity, (float)milliseconds * .06f);
             Array.Clear(_mix, 0, w * h);
-            Draw(_from, x, y, w, h, 1 - progress, density ?? _height / 52f);
-            Draw(_to, x, y, w, h, progress, density ?? _height / 52f);
+            Draw(_from, x, y, w, h, 1 - progress, _height / 52f);
+            Draw(_to, x, y, w, h, progress, _height / 52f);
             for (int j = 0; j < h; j++)
             for (int i = 0; i < w; i++)
             {
