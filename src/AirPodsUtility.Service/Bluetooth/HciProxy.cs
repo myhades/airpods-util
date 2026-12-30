@@ -1010,16 +1010,17 @@ internal sealed partial class HciProxy
                             AclChanged?.Invoke(link.Address);
                         }
                         // Local disconnect (0x16), reset, call and single-host losses never arm a return.
-                        // 0x14 is ambiguous. Accept it only after an explicit three-host
-                        // table removed Windows from a previously confirmed dual link.
+                        // Resource loss often arrives without a final table. Mark uncertain
+                        // losses separately: the client must see a new, pair-verified advert.
                         bool swapped = link.Routing == null && Environment.TickCount64 < link.HandoffUntil;
-                        bool candidate = link.MediaReturn && link.Did?.KeepHandsFreeControl == true &&
-                            ((e[5] is 0x08 or 0x13 && (link.Routing is { Call: false } || swapped)) ||
-                             (e[5] == 0x14 && swapped && link.YieldedSlot)) &&
-                            !link.CallAudio && link.Voice == null &&
+                        bool eligible = link.MediaReturn && link.Did?.KeepHandsFreeControl == true &&
+                            !link.SourceCall && !link.CallAudio && link.Voice == null &&
                             link.VoiceWanted == null && !link.MicStreaming && !link.MicReported;
+                        byte loss = eligible ? SmartRouting.LossMarker(e[5], link.Routing is { Call: false },
+                            swapped, link.YieldedSlot) : (byte)0;
+                        if (loss != 0) Log.Info("route", $"Remote loss candidate={loss}, swapped={swapped}, localAudio={_localAddress != 0 && link.MediaSource == _localAddress}");
                         EndVoiceOnLinkLossLocked(link);
-                        EndChannelLocked(link, Protocol.ErrorNotConnected, candidate);
+                        EndChannelLocked(link, Protocol.ErrorNotConnected, loss);
                     }
                     break;
                 }
@@ -1621,6 +1622,10 @@ internal sealed partial class HciProxy
         {
             // Without a channel the AirPods mic cannot stream here, and its last report would hold call audio setups.
             ch.Link.Routing = null;
+            ch.Link.MediaSource = 0;
+            ch.Link.SourceCall = false;
+            ch.Link.HandoffUntil = 0;
+            ch.Link.LastTiPi = -1;
             ch.Link.Aap = null;
             ch.Link.MicStreaming = false;
             ch.Link.MicReported = false;
@@ -1923,12 +1928,12 @@ internal sealed partial class HciProxy
         return address;
     }
 
-    private static void EndChannelLocked(Link link, int error, bool candidate = false)
+    private static void EndChannelLocked(Link link, int error, byte loss = 0)
     {
         if (link.Aap is { } ch)
         {
             DropLocked(ch);
-            ch.End(error, candidate);
+            ch.End(error, loss);
         }
     }
 
@@ -1942,6 +1947,9 @@ internal sealed partial class HciProxy
         public RoutingState? Routing;
         public long HandoffUntil;
         public bool YieldedSlot;
+        public ulong MediaSource;
+        public bool SourceCall;
+        public long LastTiPi = -1;
         public bool Central;
         public ushort SupervisionSlots;
         public bool SupervisionRequested;
@@ -2281,15 +2289,15 @@ internal sealed class AapChannel
         p.Length >= 8 && p[0] == 0x04 && p[2] == 0x04 && p[4] == 0x58 && p[5] == 0x00 && p[6] == 0x01;
 
     /// <summary>Ends the channel: an open fails with <paramref name="error"/>, an open channel reports it to the app.</summary>
-    public void End(int error, bool candidate = false)
+    public void End(int error, byte loss = 0)
     {
         if (Opened.TrySetResult(error == 0 ? Protocol.ErrorNotConnected : error))
         {
             _messages.CompleteAdding();
             return;
         }
-        var m = new byte[candidate ? 6 : 5];
-        if (candidate) m[5] = 1;
+        var m = new byte[loss != 0 ? 6 : 5];
+        if (loss != 0) m[5] = loss;
         m[0] = Protocol.AapEnded;
         BinaryPrimitives.WriteInt32LittleEndian(m.AsSpan(1), error);
         Post(m);

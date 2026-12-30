@@ -84,12 +84,12 @@ public sealed class NearbyService : IDisposable
     /// "Connected to another device": the pair's proximity adverts are seen (resolved with its keys, last one less
     /// than 45 s ago) while its link to Windows is down, unless the last one said both buds are in the closed case.
     /// </summary>
-    internal bool CanReturn(ulong address)
+    internal bool CanReturn(ulong address, long after = 0)
     {
         lock (_lock)
         {
             return _pairs.TryGetValue(address, out Pair? pair) && pair.Present && !pair.BudInCase &&
-                !pair.InClosedCase && Environment.TickCount64 - pair.LastSeen < GoneMs;
+                !pair.InClosedCase && pair.LastSeen > after && Environment.TickCount64 - pair.LastSeen < GoneMs;
         }
     }
 

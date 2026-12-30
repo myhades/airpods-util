@@ -187,7 +187,8 @@ internal sealed class AapPipeServer(HciProxy hci)
                 }
                 if (buffer[0] == Protocol.SwitchBack)
                 {
-                    if (n == 9) hci.SwitchBack(ch, BinaryPrimitives.ReadUInt64LittleEndian(buffer.AsSpan(1)));
+                    if (n == 9 || n == 10 && buffer[9] == 1)
+                        hci.SwitchBack(ch, BinaryPrimitives.ReadUInt64LittleEndian(buffer.AsSpan(1)), arrow: n == 10);
                 }
                 else if (buffer[0] == Protocol.MediaReturn)
                 {

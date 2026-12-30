@@ -30,6 +30,14 @@ static async Task TestPlaybackAsync(CancellationToken ct)
     await Task.Delay(20, ct);
     if (unchecked(StandbyOutput.StartFrameOf(10) - frame) < 1)
         throw new InvalidOperationException("Standby USB clock did not advance");
+    var pending = new MediaReturnGate();
+    foreach (int i in new[] { 0, 0, 3, 3, 3 })
+        if (pending.Accept(i, nearby: false)) throw new InvalidOperationException("Stale proximity return");
+    if (!pending.Confirming || !pending.Accept(3) || pending.Accept(3))
+        throw new InvalidOperationException("Late proximity lost or repeated the playback edge");
+    foreach (int i in new[] { 0, 0, 3, 3, 0 })
+        if (pending.Accept(i, nearby: false)) throw new InvalidOperationException("No fresh proximity");
+    if (pending.Accept(0) || pending.Accept(3)) throw new InvalidOperationException("Revived a stopped player");
     var gate = new MediaReturnGate();
     foreach (int intent in new[] { 3, 3, 3, -1, 3, 3, 0, 0, 1, 2, 4, 3, 1, 3 })
         if (gate.Accept(intent)) throw new InvalidOperationException("False media return");

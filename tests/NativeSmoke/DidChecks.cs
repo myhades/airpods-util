@@ -51,6 +51,18 @@ internal static class DidChecks
         table[31] = 2;
         table.AsSpan(17, 6).CopyTo(table.AsSpan(9));
         if (SmartRouting.OtherHost(table, pc) != 0) throw new InvalidOperationException("Duplicate host");
+        // The last table can show Windows as both owner and last player even
+        // while a replacement host is already connecting.
+        var joining = SmartRouting.ReadHosts(Convert.FromHexString(
+            "040004002E00010203212223242526000101020304050602071122334455660100"), pc);
+        if (!joining.Third || joining.Peer != 0 || joining.LocalState != 2 || joining.LocalFlags != 7 ||
+            SmartRouting.LossMarker(0x14, false, joining.Third, joining.LocalState == 0) != 2 ||
+            SmartRouting.LossMarker(0x14, true, false, false) != 2 ||
+            SmartRouting.LossMarker(0x14, false, true, true) != 1 ||
+            SmartRouting.LossMarker(0x14, false, false, false) != 0 ||
+            SmartRouting.LossMarker(0x16, true, false, false) != 0)
+            throw new InvalidOperationException("Standby return scope");
+        CheckArbitration(pc, mac);
         byte[] swap = SmartRouting.TakeOver(mac);
         if (swap.Length != 112 || !swap.AsSpan().StartsWith(Convert.FromHexString("040004001000665544332211620001E5")) ||
             !swap.AsSpan().EndsWith(Convert.FromHexString("4B72656D6F746573636F7265A5")))
@@ -85,6 +97,48 @@ internal static class DidChecks
             if (bursts.Accept(i % 6 == 5 ? PlaybackIntent.Idle : PlaybackIntent.Application, i * 250))
                 throw new InvalidOperationException("Separate alert bursts");
         Console.WriteLine("Passed Smart Routing host validation, wire format, alerts, media and games");
+    }
+
+    private static void CheckArbitration(ulong local, ulong peer)
+    {
+        // AudioArbitration dictionaries from Mac / iPhone exchanges, with synthetic hosts.
+        void Check(byte[] frame, SmartRouting.Relay expected, string? captured = null)
+        {
+            if (captured != null && !frame.AsSpan(15).SequenceEqual(Convert.FromHexString(captured)))
+                throw new InvalidOperationException($"Wire mismatch for {expected.Kind}");
+            if (SmartRouting.Parse(frame, peer) != default) throw new InvalidOperationException("Accepted TX");
+            frame[4] = 0x11;
+            if (SmartRouting.Parse(frame, peer) != expected || SmartRouting.Parse(frame, local) != default)
+                throw new InvalidOperationException($"Relay mismatch for {expected.Kind}");
+            for (int n = 15; n < frame.Length; n++)
+            {
+                BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(12), (ushort)(n - 14));
+                if (SmartRouting.Parse(frame.AsSpan(0, n), peer) != default)
+                    throw new InvalidOperationException("Truncated relay");
+            }
+        }
+        if (!SmartRouting.AllowIncoming(301, 301) || SmartRouting.AllowIncoming(301, 300) ||
+            !SmartRouting.AllowIncoming(100, 300) || SmartRouting.AllowIncoming(501, 301) ||
+            SmartRouting.AllowIncoming(100, 100) || SmartRouting.AllowIncoming(301, 999))
+            throw new InvalidOperationException("Smart Routing arbitration");
+        const uint high = 0x996D0002, low = 0x18A10001;
+        Check(SmartRouting.Request(peer, high), new(SmartRouting.Kind.Request, 301, high),
+            "E359617564696F526F7574696E6748696A61636B526571756573740151617564696F526F7574696E6753636F7265312D0155617564696F526F7574696E675265717565737449443302006D9900000000");
+        Check(SmartRouting.Answer(peer, high, 100, true), new(SmartRouting.Kind.Answer, 100, high, 1),
+            "E34B72656D6F746573636F7265306455617564696F526F7574696E675265717565737449443302006D990000000058617564696F526F7574696E6748696A61636B416E7377657209");
+        Check(SmartRouting.Answer(peer, low, 301, false), new(SmartRouting.Kind.Answer, 301, low, 3),
+            "E34B72656D6F746573636F7265312D0155617564696F526F7574696E67526571756573744944320100A11858617564696F526F7574696E6748696A61636B416E737765720B");
+        Check(SmartRouting.Reverse(peer), new(SmartRouting.Kind.Reverse),
+            "E35F617564696F526F7574696E675365744F776E657273686970546F46616C73650159617564696F526F7574696E6753686F775265766572736555490146726561736F6E535265766572736542616E6E6572546170706564");
+        Check(SmartRouting.TakeOver(peer), new(SmartRouting.Kind.Takeover, 301));
+        Check(SmartRouting.TakeOver(peer, 301), new(SmartRouting.Kind.Takeover, 301));
+        Check(SmartRouting.Playback(local, peer, true), new(SmartRouting.Kind.Playback, 301, Result: 1));
+        Check(SmartRouting.Playback(local, peer, false, mac: true), new(SmartRouting.Kind.Playback, 100, Result: 2));
+        var invalid = SmartRouting.TakeOver(peer);
+        invalid[4] = 0x11;
+        invalid[^1] = 0xB0; // forward reference
+        if (SmartRouting.Parse(invalid, peer) != default) throw new InvalidOperationException("Invalid reference");
+        Console.WriteLine("Passed captured arbitration dictionaries, host binding, references and truncation");
     }
 
     internal static void Run()

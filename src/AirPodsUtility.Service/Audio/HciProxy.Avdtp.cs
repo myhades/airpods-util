@@ -85,7 +85,7 @@ internal sealed partial class HciProxy
                 ReleaseStartLocked(link, a, route);
             }
         }
-        if (cid == a.MediaRemote && (link.A2dpHeld || a.Gate != null || a.Starting || a.SwitchAfterSuspend != null))
+        if (cid == a.MediaRemote && (link.A2dpHeld || a.Gate != null || a.Negotiating != 0 || a.Starting || a.SwitchAfterSuspend != null))
         {
             link.DroppingPdu = BinaryPrimitives.ReadUInt16LittleEndian(payload) + 4 > payload.Length;
             return true;
@@ -119,7 +119,7 @@ internal sealed partial class HciProxy
                 break;
             case AvdtpSuspend:
                 a.WindowsStreaming = false;
-                bool pending = a.Gate != null;
+                bool pending = a.Gate != null || a.Negotiating != 0;
                 EndRouteLocked(link, a);
                 if (link.A2dpHeld || pending)
                 {
@@ -250,8 +250,10 @@ internal sealed partial class HciProxy
         }
         else
         {
-            if (accepted && a.Starting && a.WindowsStreaming && link.Routing is { } route)
+            if (accepted && a.Starting && a.WindowsStreaming && link.Routing is { } route &&
+                a.StartRoute == route && !route.Call)
                 AnnounceLocked(link, route, true);
+            a.StartRoute = null;
             a.Starting = false;
             a.Streaming = accepted && a.WindowsStreaming;
             if (!accepted) EndRouteLocked(link, a);
@@ -281,7 +283,7 @@ internal sealed partial class HciProxy
             return;
         }
         link.A2dpHeld = false;
-        if (link.Avdtp is { } a && a.WindowsStreaming && !a.Streaming && a.Seid > 0 && a.Gate == null && !a.Starting)
+        if (link.Avdtp is { } a && a.WindowsStreaming && !a.Streaming && a.Seid > 0 && a.Gate == null && a.Negotiating == 0 && !a.Starting)
         {
             SendOwnAvdtpLocked(link, a, AvdtpStart);
         }
@@ -405,6 +407,8 @@ internal sealed partial class HciProxy
         public int LastWindowsLabel;
         public PlaybackGate? Gate;
         public int Query;
+        public uint Negotiating;
+        public RoutingState? StartRoute;
         public PlaybackIntent? PreviousIntent;
         public bool Starting;
         public byte OwnSignal;

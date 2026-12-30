@@ -4,47 +4,85 @@ using System.Text;
 namespace AirPodsUtility.Service;
 
 // AAP connected-host reports use network order; source reports and routing destinations use HCI order.
-internal static class SmartRouting
+internal static partial class SmartRouting
 {
-    internal static ulong OtherHost(ReadOnlySpan<byte> report, ulong local)
+    internal readonly record struct Hosts(ulong Peer, bool Third, int LocalState, byte LocalFlags, byte PeerFlags);
+
+    internal static ulong OtherHost(ReadOnlySpan<byte> report, ulong local) => ReadHosts(report, local).Peer;
+
+    internal static Hosts ReadHosts(ReadOnlySpan<byte> report, ulong local)
     {
-        // A 9B47 TiPi table can retain the host that just yielded its slot. Only
-        // route between two established hosts; never target a departing or pending peer.
         if (local == 0 || report.Length < 9 || !report.StartsWith("\x04\0\x04\0\x2E\0"u8) ||
-            report[8] is not (2 or 3) || report.Length != 9 + report[8] * 8) return 0;
-        bool here = false;
+            report[8] is not (1 or 2 or 3) || report.Length != 9 + report[8] * 8) return default;
+        int localState = -1, established = 0;
+        bool joining = false;
         ulong peer = 0;
+        byte localFlags = 0, peerFlags = 0;
         for (int i = 9; i < report.Length; i += 8)
         {
             ulong address = BinaryPrimitives.ReadUInt64BigEndian(report[i..]) >> 16;
-            if (address is 0 or 0xFFFFFFFFFFFF) return 0;
+            if (address is 0 or 0xFFFFFFFFFFFF || report[i + 6] > 2) return default;
             for (int j = 9; j < i; j += 8)
-                if (report[j..(j + 6)].SequenceEqual(report[i..(i + 6)])) return 0;
+                if (report[j..(j + 6)].SequenceEqual(report[i..(i + 6)])) return default;
             byte state = report[i + 6];
-            if (state == 0) continue;
-            if (state != 2) return 0;
-            if (address == local) here = true;
-            else if (peer == 0) peer = address;
-            else return 0;
+            if (state == 1) joining = true;
+            if (state == 2) established++;
+            if (address == local)
+            {
+                localState = state;
+                localFlags = report[i + 7];
+            }
+            else if (state == 2)
+            {
+                peer = address;
+                peerFlags = report[i + 7];
+            }
         }
-        return here ? peer : 0;
+        // Never address a pending host or an ambiguous three-way link.
+        bool dual = !joining && localState == 2 && established == 2;
+        return new(dual ? peer : 0, report[8] == 3 && localState >= 0, localState, localFlags, peerFlags);
     }
+
+    // 1 = ordinary remote loss, 2 = require a new verified proximity report.
+    // 0x14 by itself does not identify a third host, even during playback.
+    internal static byte LossMarker(byte reason, bool dual, bool swapping, bool yielded) =>
+        !dual && !swapping ? (byte)0 : reason switch
+        {
+            0x08 or 0x13 => (byte)1,
+            0x14 => swapping && yielded ? (byte)1 : (byte)2,
+            _ => (byte)0
+        };
+
+    // 301/301 was accepted, 301/300 explicitly refused. Avoid treating
+    // unknown categories, notifications or an ongoing call as a media handoff.
+    internal static bool AllowIncoming(int local, int incoming) =>
+        local is 100 or 301 && incoming is 201 or 300 or 301 or 501 && incoming >= local;
 
     private static string Address(ulong address) =>
         string.Join(":", Enumerable.Range(0, 6).Select(i => ((byte)(address >> (40 - 8 * i))).ToString("X2")));
 
-    internal static byte[] Identity(ulong local, ulong peer, int idleSeconds) =>
-        Frame(peer, ("btName", "Windows"), ("btAddress", Address(local)), ("newTipi", true),
-            ("idleTime", Math.Clamp(idleSeconds, 0, 65535)), ("nearbyAudioScore", idleSeconds == 0 ? 7 : 1));
+    internal static byte[] Identity(ulong local, ulong peer, int idleSeconds, bool mac = false) =>
+        Frame(peer, ("btName", mac ? "Mac" : "Windows"), ("btAddress", Address(local)), ("newTipi", true),
+            ("idleTime", Math.Clamp(idleSeconds, 0, 65535)), ("nearbyAudioScore", idleSeconds == 0 ? 6 : 1));
 
-    internal static byte[] Playback(ulong local, ulong peer, bool playing) =>
-        Frame(peer, ("btName", "Windows"), ("btAddress", Address(local)),
+    internal static byte[] Playback(ulong local, ulong peer, bool playing, bool mac = false) =>
+        Frame(peer, ("btName", mac ? "Mac" : "Windows"), ("btAddress", Address(local)),
             ("playingApp", playing ? "AirPods Utility" : ""), ("hostStreamingState", playing ? "YES" : "NO"),
             ("otherDeviceAudioCategory", playing ? 301 : 100));
 
-    internal static byte[] TakeOver(ulong peer) =>
-        Frame(peer, ("localscore", 100), ("reason", "Hijackv2"), ("audioRoutingScore", 301),
-            ("audioRoutingSetOwnershipToFalse", true), ("remotescore", -1));
+    internal static byte[] Request(ulong peer, uint id) =>
+        Frame(peer, ("audioRoutingHijackRequest", true), ("audioRoutingScore", 301), ("audioRoutingRequestID", id));
+
+    internal static byte[] Answer(ulong peer, uint id, int score, bool allow) =>
+        Frame(peer, ("remotescore", score), ("audioRoutingRequestID", id), ("audioRoutingHijackAnswer", allow ? 1 : 3));
+
+    internal static byte[] Reverse(ulong peer) =>
+        Frame(peer, ("audioRoutingSetOwnershipToFalse", true), ("audioRoutingShowReverseUI", true),
+            ("reason", "ReverseBannerTapped"));
+
+    internal static byte[] TakeOver(ulong peer, int previousScore = 100) =>
+        Frame(peer, ("localscore", previousScore), ("reason", "Hijackv2"), ("audioRoutingScore", 301),
+            ("audioRoutingSetOwnershipToFalse", true), ("remotescore", 301));
 
     // The short OPACK dictionary used by Smart Routing. No arbitrary app metadata or user names.
     private static byte[] Frame(ulong peer, params (string Key, object Value)[] fields)
@@ -63,15 +101,26 @@ internal static class SmartRouting
             writer.Write((byte)(0x40 + data.Length));
             writer.Write(data);
         }
+        // Multi-byte values participate in OPACK's object reference table.
+        // In particular, both hosts can have score 301. Reference its first occurrence.
+        int index = 0;
+        Dictionary<int, byte> numbers = [];
         foreach (var (key, value) in fields)
         {
             Text(key);
+            index++;
+            if (value is int number && number >= 40)
+            {
+                if (numbers.TryGetValue(number, out byte reference)) { writer.Write(reference); continue; }
+                numbers[number] = checked((byte)(0xA0 + index++));
+            }
             switch (value)
             {
-                case string text: Text(text); break;
+                case string text: Text(text); if (text.Length != 0) index++; break;
                 case true: writer.Write((byte)1); break;
-                // Reference to the earlier score in the takeover dictionary.
-                case -1: writer.Write((byte)0xA5); break;
+                // Apple encodes unsigned request IDs above Int32.MaxValue in eight bytes.
+                case uint id when id > int.MaxValue: writer.Write((byte)0x33); writer.Write((ulong)id); break;
+                case uint id: writer.Write((byte)0x32); writer.Write(id); break;
                 case int n when n is >= 0 and < 40: writer.Write((byte)(8 + n)); break;
                 case int n when n is >= 40 and <= 255: writer.Write((byte)0x30); writer.Write((byte)n); break;
                 case int n when n is > 255 and <= 65535: writer.Write((byte)0x31); writer.Write((ushort)n); break;
@@ -91,6 +140,7 @@ internal enum PlaybackIntent : byte { Idle, SystemSound, Application, Media, Ful
 internal sealed class PlaybackGate(bool waitForPause = false)
 {
     private long _first = -1, _last = -1;
+    internal bool WaitingForPause => waitForPause;
 
     internal bool Accept(PlaybackIntent intent, long now)
     {

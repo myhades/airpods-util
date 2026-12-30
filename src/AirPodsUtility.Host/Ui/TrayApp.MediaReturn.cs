@@ -11,12 +11,16 @@ internal sealed class MediaReturnGate
     private bool _armed;
     internal bool Confirming => _armed && _playing == 1;
 
-    internal bool Accept(int intent)
+    internal bool Accept(int intent, bool nearby = true)
     {
         if (intent == 3)
         {
             _idle = 0;
-            if (!_armed || ++_playing < 2) return false;
+            if (!_armed) return false;
+            // Keep the edge pending while waiting for the first post-loss
+            // proximity report. Recheck the actual player before dialing.
+            if (_playing == 0) { _playing = 1; return false; }
+            if (!nearby) return false;
             _armed = false;
             return true;
         }
@@ -53,7 +57,7 @@ internal sealed partial class TrayApp
 
     // The link watcher is cancelled on ACL arrival, before A2DP or ownership.
     // Keep this deadline independent and leave 300 ms for the targeted pause.
-    private async Task ReturnOnceAsync(StandbyOutput output, nint player)
+    private async Task ReturnOnceAsync(StandbyOutput output, nint player, bool mayConnect)
     {
         ulong address = output.Address;
         _returning = address;
@@ -62,7 +66,7 @@ internal sealed partial class TrayApp
         try
         {
             int remaining = Math.Max(0, StandbyOutput.HoldRemaining(start, Environment.TickCount64) - 300);
-            if (remaining > 0)
+            if (mayConnect && remaining > 0)
             {
                 var timer = Task.Delay(remaining);
                 var connecting = ConnectCoreAsync(address, mediaReturn: true);
@@ -71,7 +75,7 @@ internal sealed partial class TrayApp
             if (_exiting || output != _standby || !output.WasDefault) return;
             if (!_settings.Get(address).ReconnectOnPlayback) return;
             _returning = 0;
-            if (_connectCancels.TryGetValue(address, out var pending)) pending.Cancel();
+            if (mayConnect && _connectCancels.TryGetValue(address, out var pending)) pending.Cancel();
             int paused = await Task.Run(() => Native.apu_finish_return(player, 1));
             player = 0;
             if (_standby != output || _exiting) return;
@@ -255,10 +259,10 @@ internal sealed partial class TrayApp
 
     // The service only marks remote losses of the selected dual-host link.
     // Wait for Windows to remove its old endpoint before taking the baseline.
-    private void OnRemoteDualLoss(ulong address) =>
-        _ui.Post(_ => WatchMediaReturnAsync(address), null);
+    private void OnRemoteDualLoss(ulong address, long requireAfter) =>
+        _ui.Post(_ => WatchMediaReturnAsync(address, requireAfter), null);
 
-    private async void WatchMediaReturnAsync(ulong address)
+    private async void WatchMediaReturnAsync(ulong address, long requireAfter)
     {
         long lost = Environment.TickCount64;
         if (_exiting || !_settings.Get(address).ReconnectOnPlayback || _connecting.Count != 0 || lost - _manualDisconnectAt < 30_000) return;
@@ -271,7 +275,7 @@ internal sealed partial class TrayApp
             if (!await _connections.Playback.WaitAsync(address, false, TimeSpan.FromSeconds(4), ct)) return;
             var output = _standby?.Address == address ? _standby : null;
             int route = await Task.Run(() => Native.apu_standby_route(address, 0), ct);
-            Log.Info("route", $"Remote dual loss: output={route}, nearby={_nearby.CanReturn(address)}");
+            Log.Info("route", $"Remote dual loss: output={route}, freshRequired={requireAfter != 0}, nearby={_nearby.CanReturn(address, requireAfter)}");
             if (output == null || output.Released || route != 2) return;
             output.Restoring = null;
             output.WasDefault = true;
@@ -280,21 +284,19 @@ internal sealed partial class TrayApp
             while (!ct.IsCancellationRequested && !_exiting && _connections.ShownSession == null &&
                    !_connections.IsLinkUp(address) && _connecting.Count == 0)
             {
-                // Use passive, pair-verified advertisements. A brief gap at the
-                // ACL transition is allowed, but never dial without fresh evidence.
-                if (!_nearby.CanReturn(address))
-                {
-                    if (Environment.TickCount64 - lost > 5000) return;
-                    await Task.Delay(200, ct);
-                    continue;
-                }
+                // Capture an idle baseline even when the first fresh proximity
+                // report arrives after the player has opened the standby device.
+                bool nearby = _nearby.CanReturn(address, requireAfter);
+                long elapsed = Environment.TickCount64 - lost;
+                bool expired = !nearby && elapsed > 5000;
+                if (expired && !(output.Active && gate.Confirming)) return;
                 if (output.Closed || _standby != output) return;
                 if (!output.Active)
                 {
                     gate.Accept(0);
-                    if (Environment.TickCount64 - lost > 300) gate.Accept(0);
+                    if (elapsed >= 300) gate.Accept(0);
                     activeSince = 0;
-                    await output.Started.WaitAsync(2000, ct);
+                    await output.Started.WaitAsync(elapsed < 300 ? 150 : nearby ? 2000 : 200, ct);
                     continue;
                 }
                 if (activeSince == 0)
@@ -305,20 +307,31 @@ internal sealed partial class TrayApp
                 nint player = 0;
                 try
                 {
-                    bool confirming = gate.Confirming;
+                    // Do not repeatedly acquire a player handle while waiting for BLE.
+                    // If the evidence never comes, use the normal targeted pause path.
+                    bool deadline = expired || StandbyOutput.HoldRemaining(activeSince, Environment.TickCount64) <= 400;
+                    bool confirming = gate.Confirming && (nearby || deadline);
                     int intent = await Task.Run(() => confirming
                         ? Native.apu_return_intent(out player) : Native.apu_audio_intent(0), ct);
-                    if (gate.Accept(intent) && Environment.TickCount64 - _lastReturnAt >= 6000)
+                    bool ready = gate.Accept(intent, nearby);
+                    if ((ready && Environment.TickCount64 - _lastReturnAt >= 6000) ||
+                        (deadline && confirming && intent == 3))
                     {
-                        if (await Task.Run(() => Native.apu_standby_route(address, 3), ct) != 2) return;
+                        bool connect = ready && !deadline;
+                        if (await Task.Run(() => Native.apu_standby_route(address, connect ? 3 : 0), ct) != 2) return;
                         if (ct.IsCancellationRequested || _exiting || _connecting.Count != 0 ||
                             _connections.ShownSession != null || Find(address) is not { LinkUp: false } ||
-                            !_nearby.CanReturn(address) || _standby != output) return;
-                        _lastReturnAt = Environment.TickCount64;
-                        Log.Info("route", $"New media after {_lastReturnAt - lost} ms away, requesting audio once");
+                            _standby != output || !output.Active || activeSince != output.StartedAt) return;
+                        if (connect && !_nearby.CanReturn(address, requireAfter)) connect = false;
+                        if (connect)
+                        {
+                            _lastReturnAt = Environment.TickCount64;
+                            Log.Info("route", $"New media after {_lastReturnAt - lost} ms away, requesting audio once");
+                        }
+                        else Log.Info("route", "No time or proximity for media return, pausing standby player");
                         var target = player;
                         player = 0;
-                        await ReturnOnceAsync(output, target);
+                        await ReturnOnceAsync(output, target, connect);
                         return;
                     }
                 }
@@ -326,7 +339,9 @@ internal sealed partial class TrayApp
                 {
                     if (player != 0) Native.apu_finish_return(player, 0);
                 }
-                await Task.Delay(Environment.TickCount64 - activeSince < 1200 || gate.Confirming ? 50 : 250, ct);
+                int interval = !nearby && gate.Confirming ? 120 :
+                    Environment.TickCount64 - activeSince < 1200 || gate.Confirming ? 50 : 250;
+                await Task.Delay(interval, ct);
             }
         }
         catch (OperationCanceledException) { }

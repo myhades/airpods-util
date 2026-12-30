@@ -84,7 +84,7 @@ internal sealed partial class TrayApp
                 ulong peer = pair.Handoff.Remote;
                 if (!Current() || !pair.DualHost || peer == 0) return;
                 Log.Info("route", $"Switch back requested on local endpoint, arrow={resume}");
-                if (!await pair.SwitchBackAsync(peer)) return;
+                if (!await pair.SwitchBackAsync(peer, arrow: resume)) return;
                 bool claimed = false;
                 while (Current() && !pair.WindowsPlaying && pair.DualHost && pair.Handoff.Remote == peer &&
                     Environment.TickCount64 - start < 2300)

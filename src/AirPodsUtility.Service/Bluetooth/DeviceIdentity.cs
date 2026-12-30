@@ -11,6 +11,9 @@ internal sealed class DeviceIdentity
     private readonly bool _apple;
     // A standby host must keep its service-level connection even without SCO audio.
     internal bool KeepHandsFreeControl => _apple;
+    // A/B tests only on this selected pair. No changes to the adapter's Bluetooth name.
+    internal bool MacLabel { get; private set; }
+    internal bool ReverseBanner { get; private set; }
     private readonly Action<string> _trace;
     private ushort _remote, _local, _transaction;
     private byte _id, _expected;
@@ -29,7 +32,14 @@ internal sealed class DeviceIdentity
         try
         {
             var value = Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\AirPodsUtility", "DidTrial", null) as string;
-            return Select(address, value, trace);
+            var identity = Select(address, value, trace);
+            if (identity?.KeepHandsFreeControl == true)
+            {
+                const string key = @"HKEY_LOCAL_MACHINE\SOFTWARE\AirPodsUtility";
+                identity.MacLabel = Registry.GetValue(key, "RoutingLabel", null) is "Mac";
+                identity.ReverseBanner = Registry.GetValue(key, "RoutingReverseBanner", null) is 1;
+            }
+            return identity;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {

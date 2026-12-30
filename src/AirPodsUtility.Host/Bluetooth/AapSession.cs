@@ -166,9 +166,10 @@ public sealed class AapSession : IAsyncDisposable
     internal event Action<AapSession, ulong>? Moved;
     internal ulong ReplacedBy { get; private set; }
 
-    internal ValueTask<bool> SwitchBackAsync(ulong peer)
+    internal ValueTask<bool> SwitchBackAsync(ulong peer, bool arrow = false)
     {
-        byte[] request = new byte[9];
+        byte[] request = new byte[arrow ? 10 : 9];
+        if (arrow) request[9] = 1;
         request[0] = ServicePipes.SwitchBack;
         BinaryPrimitives.WriteUInt64LittleEndian(request.AsSpan(1), peer);
         return WriteMessageAsync(request, false, _life.Token);
@@ -180,7 +181,7 @@ public sealed class AapSession : IAsyncDisposable
         catch (ObjectDisposedException) { }
     }
 
-    internal event Action<ulong>? RemoteDualLoss;
+    internal event Action<ulong, long>? RemoteDualLoss;
 
     /// <summary>At most one per inbound packet or command; never raised when nothing changed.</summary>
     public event Action<DeviceChange>? Changed;
@@ -617,11 +618,12 @@ public sealed class AapSession : IAsyncDisposable
                     int error = BinaryPrimitives.ReadInt32LittleEndian(_readBuffer.AsSpan(1));
                     if (error == Native.ErrorDeviceNotConnected)
                     {
-                        if (count == 6 && _readBuffer[5] == 1 && State.Status == SessionStatus.Ready &&
+                        if (count == 6 && _readBuffer[5] is 1 or 2 && State.Status == SessionStatus.Ready &&
                             State.PrimaryEar == EarStatus.InEar && State.SecondaryEar == EarStatus.InEar)
                         {
-                            ReplacedBy = Handoff.Replacement(Environment.TickCount64);
-                            RemoteDualLoss?.Invoke(Address);
+                            long lost = Environment.TickCount64;
+                            ReplacedBy = _readBuffer[5] == 1 ? Handoff.Replacement(lost) : 0;
+                            RemoteDualLoss?.Invoke(Address, _readBuffer[5] == 2 ? lost : 0);
                         }
                         Log.Warn("aap", "read: channel ended, 1167 (device not connected)");
                         return SessionEnd.LinkLost;
