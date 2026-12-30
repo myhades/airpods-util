@@ -27,6 +27,29 @@ internal sealed class DeviceIdentity
         trace(apple ? "target link: Apple identity" : "target link: observe only");
     }
 
+    // The client may toggle the existing target only. It cannot enroll or retarget a device.
+    internal static string? ModeFor(ulong address, string? current, bool enabled) =>
+        Select(address, current, static _ => { }) == null ? null :
+            $"{(enabled ? "Apple" : "Observe")}:{address:X12}";
+
+    internal static bool SetEnabled(ulong address, bool enabled)
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\AirPodsUtility", writable: true);
+            if (key == null) return false;
+            var current = key.GetValue("DidTrial") as string;
+            var desired = ModeFor(address, current, enabled);
+            if (desired == null) return false;
+            if (desired != current) key.SetValue("DidTrial", desired, RegistryValueKind.String);
+            return key.GetValue("DidTrial") as string == desired;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+
     internal static DeviceIdentity? Open(ulong address, Action<string> trace)
     {
         try

@@ -211,6 +211,10 @@ internal static class DidChecks
         CheckRouting();
         const ulong peer = 0x112233445566;
         const string apple = "Apple:112233445566";
+        if (DeviceIdentity.ModeFor(peer, apple, false) != "Observe:112233445566" ||
+            DeviceIdentity.ModeFor(peer, "Observe:112233445566", true) != apple ||
+            DeviceIdentity.ModeFor(peer + 1, apple, false) != null || DeviceIdentity.ModeFor(peer, null, true) != null)
+            throw new InvalidOperationException("Seamless mode must only toggle the enrolled pair");
         static DeviceIdentity? Select(string? mode) => DeviceIdentity.Select(peer, mode, _ => { });
         if (Select(null) != null || Select("Apple:*") != null || Select("Apple:112233445567") != null ||
             Select("Unknown:112233445566") != null) throw new InvalidOperationException("DID scope");

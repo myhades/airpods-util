@@ -103,7 +103,11 @@ public sealed partial class Dashboard
             if (rows.Children.Count > 0) rows.Children.Add(new Border { Height = 1, Margin = new(54,0,0,0),
                 Background = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"] });
             var link = Chevron(T(title), () => Navigate(new("Device", id, title)));
-            var caption = Stack(true, 16, Icon(glyph, 18), Label(T(title)));
+            var caption = Stack(true, 16);
+            if (glyph == "battery")
+                caption.Children.Add(new Grid { Width = 18, Children = { new BatteryGlyph("menu") { Margin = new(-2,0,-2,0) } } });
+            else if (glyph.Length != 0) caption.Children.Add(Icon(glyph, 18));
+            caption.Children.Add(Label(T(title)));
             caption.Margin = new(20,0,42,0);
             caption.IsHitTestVisible = false;
             rows.Children.Add(new Grid { MinHeight = 56, Children = { link, caption } });
@@ -269,15 +273,9 @@ public sealed partial class Dashboard
         FrameworkElement heading;
         if (section.Length == 0)
         {
-            var status = ConnectionStatus(d);
-            var title = Row(pageTitle, status, 12);
-            title.HorizontalAlignment = HorizontalAlignment.Left;
-            var identity = Stack(false, 4, title);
-            if (current != null && d.S("conn") == "connected")
-            {
-                identity.Children.Add(LiveSubtitle(Label("")));
-                UpdateCharges();
-            }
+            bool attached = current != null && d.S("conn") == "connected";
+            var identity = Stack(false, 4, pageTitle, DeviceSubtitle(d, attached));
+            if (attached) UpdateCharges();
             heading = Row(identity, ConnectionButton(d));
         }
         else
@@ -322,7 +320,7 @@ public sealed partial class Dashboard
                     ("Hearing Health", "\uF270", Has("hearingAid") && state.B("hearingAidEnrolled")),
                     ("Controls & Gestures", "\uE815", Has("listeningMode") || state["muteTwice"] != null),
                     ("Accessibility", "\uE776", Has("pressSpeed") || Has("holdDuration") || Has("oneBudAnc") || Has("toneVolume") || state["swipe"] != null));
-                Links(id, ("Battery", "\uE83F", true), ("Advanced", "\uE90F", true));
+                Links(id, ("Battery", "battery", true), ("Advanced", "\uE90F", true));
                 var info = Stack(false, 0);
                 void Field(string key, string value)
                 {
@@ -345,7 +343,7 @@ public sealed partial class Dashboard
                 if (Has("personalizedVolume") || Has("conversationAwareness") || state["eq"] != null) Group("Audio");
                 Toggle("personalizedVolume", "Personalized Volume", "Adjusts the volume of media in response to your environment.");
                 Toggle("conversationAwareness", "Conversation Awareness", "Lowers media volume and reduces background noise when you start speaking to other people.");
-                Links(id, ("Equalizer", "\uE9E9", state["eq"] != null));
+                Links(id, ("Equalizer", "", state["eq"] != null));
                 Toggle("earDetection", max ? "Automatic Head Detection" : "Automatic Ear Detection");
                 if (Has("micSide")) Add("Microphone", Choice(["automatic", "left", "right"], state.S("micSide"),
                     side => Send(new { type = "setMicSide", side, id }), m => T(m switch

@@ -361,6 +361,11 @@ internal sealed class StatusPipeServer(Engine engine)
                     case Protocol.Retry:
                         engine.Retry();
                         break;
+                    case Protocol.SetSeamless:
+                        bool ok = n == 10 && buffer[9] <= 1 &&
+                            DeviceIdentity.SetEnabled(BinaryPrimitives.ReadUInt64LittleEndian(buffer.AsSpan(1)), buffer[9] == 1);
+                        lock (_lock) TrySend(pipe, [Protocol.SetSeamless, ok ? (byte)1 : (byte)0]);
+                        break;
                     case Protocol.SetHdVoice when n >= 10:
                         engine.SetHdVoice(BinaryPrimitives.ReadUInt64LittleEndian(buffer.AsSpan(1)), buffer[9] != 0);
                         break;

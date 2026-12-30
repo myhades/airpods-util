@@ -63,6 +63,35 @@ internal sealed class ServiceStatus : IDisposable
         }
     }
 
+    // A short-lived status connection keeps this acknowledgement independent of broadcasts.
+    internal static async Task<bool> SetSeamlessAsync(ulong address, bool enabled)
+    {
+        try
+        {
+            using var pipe = await Task.Run(() => ServicePipes.Connect(ServicePipes.ServicePipe, out _)).ConfigureAwait(false);
+            if (pipe == null) return false;
+            using var timeout = new CancellationTokenSource(3000);
+            byte[] request = new byte[10];
+            request[0] = ServicePipes.SetSeamlessMessage;
+            BinaryPrimitives.WriteUInt64LittleEndian(request.AsSpan(1), address);
+            request[9] = enabled ? (byte)1 : (byte)0;
+            await pipe.WriteAsync(request, timeout.Token).ConfigureAwait(false);
+            byte[] reply = new byte[8192];
+            while (true)
+            {
+                int n = await pipe.ReadAsync(reply, timeout.Token).ConfigureAwait(false);
+                if (n < 2 || !pipe.IsMessageComplete) return false;
+                if (reply[0] == ServicePipes.ServiceStateMessage) continue;
+                return n == 2 && reply[0] == ServicePipes.SetSeamlessMessage && reply[1] == 1;
+            }
+        }
+        catch (Exception e) when (e is IOException or OperationCanceledException or InvalidOperationException or UnauthorizedAccessException)
+        {
+            Log.Warn("service", $"Seamless connection setting failed: {e.Message}");
+            return false;
+        }
+    }
+
     private void SendHdVoice(ulong address, bool on)
     {
         byte[] message = new byte[10];

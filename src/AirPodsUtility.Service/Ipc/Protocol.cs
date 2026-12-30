@@ -69,6 +69,8 @@ internal static class Protocol
     public const byte Status = 0x20;
     public const byte Retry = 0x21;
     public const byte SetHdVoice = 0x27;
+    // Address (u64 LE) and enabled (0/1). Reply carries success (0/1).
+    public const byte SetSeamless = 0x28;
 
     public const int MaxAapPacket = 1691;
     public const int MaxPcm = 65536;

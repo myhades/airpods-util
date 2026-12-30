@@ -558,28 +558,13 @@ internal sealed partial class TrayApp
         {
             // The service selects this pair's identity once per classic Bluetooth link.
             string desired = choice == "off" ? "Observe" : "Apple";
-            if (desired != current)
+            if (desired != current && (!await ServiceStatus.SetSeamlessAsync(address, choice != "off") ||
+                HostSettings.SeamlessMode(address) != desired))
             {
-                var info = new System.Diagnostics.ProcessStartInfo
-                {
-                    FileName = Path.Combine(Environment.SystemDirectory, "reg.exe"),
-                    UseShellExecute = true, Verb = "runas", WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
-                    Arguments = $@"add HKLM\SOFTWARE\AirPodsUtility /v DeviceIdentity /t REG_SZ /d {desired}:{address:X12} /f /reg:64"
-                };
-                using var process = System.Diagnostics.Process.Start(info);
-                if (process == null) return;
-                await process.WaitForExitAsync();
-                if (process.ExitCode != 0 || HostSettings.SeamlessMode(address) != desired)
-                {
-                    SendToast("noResponse", address);
-                    return;
-                }
+                SendToast("noResponse", address);
+                return;
             }
             await ApplyHostSettingsAsync(address, s => s with { ReconnectOnPlayback = choice == "active" }, toast: true);
-        }
-        catch (Win32Exception ex)
-        {
-            if (ex.NativeErrorCode != 1223) SendToast("noResponse", address);
         }
         finally { _changingMode = false; }
     }

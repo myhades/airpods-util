@@ -5,15 +5,26 @@ namespace AirPodsUtility;
 
 public sealed partial class BatteryGlyph : UserControl
 {
-    internal BatteryGlyph(string kind)
+    // Native macOS symbol canvases include optical margins. Preserve the aspect ratio
+    // and use the alpha channel so that the symbol follows the WinUI theme.
+    internal BatteryGlyph(string kind, bool pro = true)
     {
         InitializeComponent();
-        bool both = kind == "buds";
-        LeftBud.Visibility = both || kind == "left" ? Visibility.Visible : Visibility.Collapsed;
-        RightBud.Visibility = both || kind == "right" ? Visibility.Visible : Visibility.Collapsed;
-        if (both) RightBud.Margin = new(10,0,0,0);
-        LeftBud.HorizontalAlignment = RightBud.HorizontalAlignment = HorizontalAlignment.Left;
-        Case.Visibility = kind == "case" ? Visibility.Visible : Visibility.Collapsed;
+        var (asset, width, height) = kind switch
+        {
+            "menu" => ("battery.50percent", 22, 11),
+            "headphone" => ("airpodsmax", 18, 18),
+            "case" when pro => ("airpodspro.chargingcase.wireless.fill", 20, 15),
+            "case" => ("airpods.chargingcase.wireless.fill", 15, 17),
+            "buds" when pro => ("airpodspro", 22, 17),
+            "buds" => ("airpods", 19, 17),
+            "left" or "right" when pro => ("airpodpro." + kind, 13, 17),
+            "left" or "right" => ("airpod." + kind, 11, 17),
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        Width = width;
+        Height = height;
+        Symbol.UriSource = new Uri($"ms-appx:///Artwork/{asset}.png");
     }
 }
 

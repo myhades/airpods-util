@@ -1,14 +1,6 @@
 <UserControl x:Class="AirPodsUtility.BatteryGlyph"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Height="15" VerticalAlignment="Center" IsTabStop="False" IsHitTestVisible="False">
-    <Grid FlowDirection="LeftToRight" UseLayoutRounding="False">
-        <Path x:Name="LeftBud" Fill="{ThemeResource TextFillColorPrimaryBrush}"
-            Data="M0,4 C0,-1 8,-1.2 9.1,3.2 Q9.8,6 6.7,7.8 L6.7,13.4 Q6.7,15 5,15 Q3.4,15 3.4,13.4 V9 C1,8.6 0,7 0,4 Z M1.2,4.1 C1.5,1.6 5,3.8 5,6 Q4.8,8.6 2.6,7 Q1.1,6 1.2,4.1 Z M5,2.4 A.8,.8 0 1 0 6.6,2.4 A.8,.8 0 1 0 5,2.4 Z"/>
-        <Path x:Name="RightBud" Fill="{ThemeResource TextFillColorPrimaryBrush}" RenderTransformOrigin=".5,.5" Data="M0,4 C0,-1 8,-1.2 9.1,3.2 Q9.8,6 6.7,7.8 L6.7,13.4 Q6.7,15 5,15 Q3.4,15 3.4,13.4 V9 C1,8.6 0,7 0,4 Z M1.2,4.1 C1.5,1.6 5,3.8 5,6 Q4.8,8.6 2.6,7 Q1.1,6 1.2,4.1 Z M5,2.4 A.8,.8 0 1 0 6.6,2.4 A.8,.8 0 1 0 5,2.4 Z">
-            <Path.RenderTransform><ScaleTransform ScaleX="-1"/></Path.RenderTransform>
-        </Path>
-        <Path x:Name="Case" VerticalAlignment="Center" Fill="{ThemeResource TextFillColorPrimaryBrush}"
-            Data="M0,4 Q0,0 4,0 H14 Q18,0 18,4 V4.6 H0 Z M0,5.5 H18 V10 Q18,14 14,14 H4 Q0,14 0,10 Z M8,7 H10 V8 H8 Z"/>
-    </Grid>
+    VerticalAlignment="Center" IsTabStop="False" IsHitTestVisible="False">
+    <BitmapIcon x:Name="Symbol" ShowAsMonochrome="True" Foreground="{ThemeResource TextFillColorPrimaryBrush}"/>
 </UserControl>

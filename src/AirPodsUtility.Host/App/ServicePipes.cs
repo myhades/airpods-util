@@ -39,6 +39,7 @@ internal static partial class ServicePipes
     public const byte ServiceStateMessage = 0x20;
     public const byte ServiceRetryMessage = 0x21;
     public const byte SetHdVoiceMessage = 0x27;
+    public const byte SetSeamlessMessage = 0x28;
 
     private const int ErrorInvalidData = 13;
     private const int ErrorBrokenPipe = 109;

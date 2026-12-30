@@ -589,11 +589,9 @@ public sealed partial class Dashboard : Window
         bool live = connected && Data.S("attached") == id;
         var name = Label(d.S("name"), 20);
         ToolTipService.SetToolTip(name, d.S("name"));
-        var state = ConnectionStatus(d);
         var action = ConnectionButton(d);
         var illustration = ProductImage(d.S("model"), d.S("art"), 48);
-        string playingOn = d.S("playingOn");
-        var identity = Stack(false, 4, name, live && playingOn.Length == 0 ? LiveSubtitle(state) : state);
+        var identity = Stack(false, 4, name, DeviceSubtitle(d, live));
         illustration.IsHitTestVisible = identity.IsHitTestVisible = false;
         var header = new Grid { ColumnSpacing = 14, VerticalAlignment = VerticalAlignment.Center, Padding = new(0, 7, 0, 7) };
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
@@ -682,8 +680,10 @@ public sealed partial class Dashboard : Window
     private TextBlock? _connectedLabel;
     private Storyboard? _batteryFade;
 
-    private Grid LiveSubtitle(TextBlock connected)
+    private FrameworkElement DeviceSubtitle(JsonObject device, bool live)
     {
+        var connected = ConnectionStatus(device);
+        if (!live || device.S("playingOn").Length > 0) return connected;
         _connectedLabel = connected;
         _batteryStrip = new BatteryStrip { Opacity = 0 };
         return new Grid { Children = { connected, _batteryStrip } };
@@ -717,8 +717,8 @@ public sealed partial class Dashboard : Window
                 _ => Local("battery." + key, Words(key))
             };
             var text = Local("battery.pct", "{pct}%").Replace("{pct}", pct.ToString());
-            FrameworkElement symbol = key == "headphone" ? Icon("\uE7F6", 15) : new BatteryGlyph(key);
-            var reading = Stack(true, 5, symbol, Label(text));
+            var symbol = new BatteryGlyph(key, _model.Attached.S("art") == "pro");
+            var reading = Stack(true, 3, symbol, Label(text));
             reading.Opacity = .65;
             AutomationProperties.SetName(reading, $"{label} {text}");
             ToolTipService.SetToolTip(reading, (cells?[key]).B("optimized") ? T("Optimized Charge Limit") : label);
