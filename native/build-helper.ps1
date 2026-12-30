@@ -60,7 +60,7 @@ if ($LASTEXITCODE) {
 }
 
 link /nologo /DLL /guard:cf /Brepro /OPT:REF /OPT:ICF "/DEF:$src\airpods_native.def" /NODEFAULTLIB:libucrt.lib ucrt.lib `
-    runtimeobject.lib ole32.lib oleaut32.lib cfgmgr32.lib avrt.lib "/OUT:$bin\airpods_native.dll" "/IMPLIB:$obj\airpods_native.lib" `
+    runtimeobject.lib ole32.lib oleaut32.lib cfgmgr32.lib user32.lib avrt.lib "/OUT:$bin\airpods_native.dll" "/IMPLIB:$obj\airpods_native.lib" `
     "$obj\airpods_native.obj" "$obj\loopback.obj" "$obj\jitter.obj" "$obj\lc3.obj" (Get-ChildItem "$obj\liblc3\*.obj").FullName
 if ($LASTEXITCODE) {
     throw 'link failed'

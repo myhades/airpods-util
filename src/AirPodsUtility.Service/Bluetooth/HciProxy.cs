@@ -48,6 +48,14 @@ internal sealed partial class HciProxy
     private readonly byte[] _aclHead = new byte[20];
     private int _aclHeadHave;
     private Route _aclRoute;
+    private readonly Queue<byte[]> _deferredReplies = new();
+    private Action<bool>? _wakeInput;
+
+    public void SetInputWake(Action<bool>? wake)
+    {
+        lock (_gate) _wakeInput = wake;
+    }
+
     private int _aclRemaining;
     private int _aclHandle;
     private byte[] _aclOurs = [];
@@ -376,6 +384,8 @@ internal sealed partial class HciProxy
                 {
                     ushort cid = BinaryPrimitives.ReadUInt16LittleEndian(head[6..]);
                     link.Did?.Request(cid, head[8..]);
+                    if (link.Routing != null && cid == link.Avdtp?.SignalLocal)
+                        ObserveRemoteStreamLocked(link, head[8..]);
                     link.InboundOurs = (link.Aap is { } ch && cid == ch.LocalCid) || (link.Decline is { } decline && cid == decline.LocalCid)
                         || (cid == 0x0001 && SignalingIsOursLocked(link, head[8..]))
                         || (cid == 0x0001 && (link.Aap is not null || link.Decline is not null || link.Ids.Count > 0) && HasSeveralCommands(head))
@@ -426,6 +436,11 @@ internal sealed partial class HciProxy
         else if (_aclRoute == Route.Windows)
         {
             _aclOut.End();
+            while (_deferredReplies.TryDequeue(out var reply))
+            {
+                _aclOut.Add(reply);
+                _aclOut.End();
+            }
         }
         _aclRoute = Route.Undecided;
         _aclOurs = [];
@@ -1125,6 +1140,7 @@ internal sealed partial class HciProxy
         _aclOurs = [];
         _aclOursHave = 0;
         _aclFramed = false;
+        _deferredReplies.Clear();
         if (dropQueued)
         {
             _eventHave = 0;
@@ -1171,17 +1187,34 @@ internal sealed partial class HciProxy
         SendL2capLocked(link, 0x0001, cmd);
     }
 
-    private void SendL2capLocked(Link link, ushort cid, ReadOnlySpan<byte> payload)
+    private void SendL2capLocked(Link link, ushort cid, ReadOnlySpan<byte> payload,
+        ushort precedingCid = 0, byte[]? preceding = null)
     {
         if (_send is not { } send)
         {
             return;
         }
+        // Reserve both short PDUs together only when at least one controller credit remains for Windows.
+        // On small controllers fall back to the normal serial path.
+        var fragments = new List<byte[]>();
+        if (preceding != null)
+        {
+            if (_aclBuffers >= 3 && preceding.Length + 4 <= _aclMaxLength && payload.Length + 4 <= _aclMaxLength)
+            {
+                var before = new byte[8 + preceding.Length];
+                BinaryPrimitives.WriteUInt16LittleEndian(before, (ushort)link.Handle);
+                BinaryPrimitives.WriteUInt16LittleEndian(before.AsSpan(2), (ushort)(preceding.Length + 4));
+                BinaryPrimitives.WriteUInt16LittleEndian(before.AsSpan(4), (ushort)preceding.Length);
+                BinaryPrimitives.WriteUInt16LittleEndian(before.AsSpan(6), precedingCid);
+                preceding.CopyTo(before, 8);
+                fragments.Add(before);
+            }
+            else SendL2capLocked(link, precedingCid, preceding);
+        }
         var l2 = new byte[4 + payload.Length];
         BinaryPrimitives.WriteUInt16LittleEndian(l2, (ushort)payload.Length);
         BinaryPrimitives.WriteUInt16LittleEndian(l2.AsSpan(2), cid);
         payload.CopyTo(l2.AsSpan(4));
-        var fragments = new List<byte[]>();
         for (int off = 0; off < l2.Length; off += _aclMaxLength)
         {
             int n = Math.Min(_aclMaxLength, l2.Length - off);
@@ -1327,6 +1360,8 @@ internal sealed partial class HciProxy
                     }
                 }
             }
+            if (link.Did?.KeepHandsFreeControl == true)
+                ObserveRoutingLocked(link, ch, pdu.AsSpan(4));
             ch.Deliver(pdu[4..]);
         }
         else if (link.Decline is { } decline && cid == decline.LocalCid)
@@ -1512,6 +1547,7 @@ internal sealed partial class HciProxy
         if (ch.Link.Aap == ch)
         {
             // Without a channel the AirPods mic cannot stream here, and its last report would hold call audio setups.
+            ch.Link.Routing = null;
             ch.Link.Aap = null;
             ch.Link.MicStreaming = false;
             ch.Link.MicReported = false;
@@ -1825,6 +1861,7 @@ internal sealed partial class HciProxy
         public ulong Address { get; } = address;
         public bool Le { get; } = le;
         public DeviceIdentity? Did;
+        public RoutingState? Routing;
         public bool Encrypted;
         /// <summary>Call audio (SCO/eSCO) is being set up or is up on this link.</summary>
         public bool CallAudio;
@@ -1966,7 +2003,14 @@ internal sealed class AapChannel
         Post(m);
     }
 
-    /// <summary>Queues the call audio (Hands-Free) state of the channel's link for the app.</summary>
+    public void QueryPlayback(int id)
+    {
+        var query = new byte[5];
+        query[0] = Protocol.PlaybackQuery;
+        BinaryPrimitives.WriteInt32LittleEndian(query.AsSpan(1), id);
+        Post(query);
+    }
+
     public void SendCallAudio(bool on) => Post([Protocol.AapCallAudio, on ? (byte)1 : (byte)0]);
 
     // HD voice uplink queued for the app is capped like the AAP mic audio.

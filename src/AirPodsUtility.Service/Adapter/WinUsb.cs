@@ -306,6 +306,93 @@ internal sealed unsafe partial class WinUsbDevice : IDisposable
         }
     }
 
+    // A locally generated HCI event or ACL reply can arrive while a quiet radio has an IN
+    // transfer pending. Let it satisfy this USB/IP request without cancelling the real read.
+    // The single pipe worker owns the OVERLAPPED and buffer until completion, across URBs.
+    internal sealed class HciInput : IDisposable
+    {
+        private readonly ManualResetEvent _complete = new(false);
+        private readonly AutoResetEvent _local = new(false);
+        private readonly WaitHandle[] _wait;
+        private readonly NativeOverlapped[] _operation = GC.AllocateArray<NativeOverlapped>(1, pinned: true);
+        private nint _iface;
+        private byte _pipe;
+        private bool _pending;
+        private volatile bool _stopping;
+        public byte[] Buffer { get; private set; } = [];
+
+        public HciInput() => _wait = [_complete, _local];
+        public void Wake() => _local.Set();
+        public void Stop()
+        {
+            _stopping = true;
+            Wake();
+        }
+
+        // false means recheck the proxy queue and cancellation before waiting again.
+        public bool Read(nint iface, Urb request, out int error, out uint got)
+        {
+            got = 0;
+            error = 0;
+            if (_stopping || request.Cancelled)
+            {
+                error = ErrorAborted;
+                return true;
+            }
+            fixed (NativeOverlapped* op = _operation)
+            {
+                if (!_pending)
+                {
+                    if (Buffer.Length != request.Length)
+                        Buffer = GC.AllocateArray<byte>(checked((int)request.Length), pinned: true);
+                    _iface = iface;
+                    _pipe = request.Pipe;
+                    _complete.Reset();
+                    *op = new NativeOverlapped { EventHandle = _complete.SafeWaitHandle.DangerousGetHandle() };
+                    fixed (byte* bytes = Buffer)
+                    {
+                        if (WinUsb_ReadPipeAsync(iface, _pipe, bytes, request.Length, null, (nint)op))
+                        {
+                            if (!WinUsb_GetOverlappedResult(iface, (nint)op, out got, true))
+                                error = Marshal.GetLastPInvokeError();
+                            return true;
+                        }
+                        error = Marshal.GetLastPInvokeError();
+                        if (error != 997) return true; // ERROR_IO_PENDING
+                        error = 0;
+                        _pending = true;
+                    }
+                }
+                if (WaitHandle.WaitAny(_wait) == 1) return false;
+                if (!WinUsb_GetOverlappedResult(_iface, (nint)op, out got, true))
+                    error = Marshal.GetLastPInvokeError();
+                _pending = false;
+                return true;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (_pending)
+            {
+                Abort(_iface, _pipe);
+                fixed (NativeOverlapped* op = _operation)
+                    WinUsb_GetOverlappedResult(_iface, (nint)op, out _, true);
+                GC.KeepAlive(Buffer);
+            }
+            _local.Dispose();
+            _complete.Dispose();
+        }
+    }
+
+    [LibraryImport("winusb.dll", EntryPoint = "WinUsb_ReadPipe", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool WinUsb_ReadPipeAsync(nint iface, byte pipe, byte* buffer, uint length, uint* got, nint overlapped);
+
+    [LibraryImport("winusb.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool WinUsb_GetOverlappedResult(nint iface, nint overlapped, out uint got, [MarshalAs(UnmanagedType.Bool)] bool wait);
+
     public int Read(nint iface, byte pipe, byte[] buffer, out uint got)
     {
         fixed (byte* b = buffer)

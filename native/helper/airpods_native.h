@@ -48,6 +48,8 @@ int32_t __stdcall apu_media_pause_all(void);
 int32_t __stdcall apu_media_resume_paused(void);
 // Forgets the remembered sessions without resuming them and stops watching.
 void __stdcall apu_media_forget(void);
+// Routing snapshot: idle, system, unknown app, media, fullscreen app (0..4), or negative HRESULT.
+int32_t __stdcall apu_audio_intent(uint64_t btAddress);
 // Returns 1 if the default eConsole render endpoint (the endpoint Windows plays to) belongs to the
 // paired Classic BT device with this address (its PKEY_Device_ContainerId equals the container ID of
 // the present BTHENUM\DEV_<address> devnode; A2DP and Hands-Free endpoints share it), 0 if not or

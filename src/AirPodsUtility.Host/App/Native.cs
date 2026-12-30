@@ -611,6 +611,10 @@ internal static unsafe partial class Native
 
     [LibraryImport("airpods_native.dll")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
+    internal static partial int apu_audio_intent(ulong btAddress);
+
+    [LibraryImport("airpods_native.dll")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
     public static partial int apu_bt_disconnect_audio(ulong btAddress);
 
     [LibraryImport("airpods_native.dll")]

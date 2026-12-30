@@ -48,6 +48,8 @@ internal static class Protocol
     public const byte AapCallAudio = 0x03;
     public const byte VoiceState = 0x04;
     public const byte VoiceData = 0x05;
+    public const byte PlaybackQuery = 0x06;
+    public const byte PlaybackReply = 0xF4;
     public const byte VoiceControl = 0xF1;
     public const byte VoiceDownlink = 0xF2;
     public const byte VoiceSilence = 0xF3;

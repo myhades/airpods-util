@@ -3,8 +3,45 @@ using System.Buffers.Binary;
 
 internal static class DidChecks
 {
+    private static void CheckRouting()
+    {
+        const ulong pc = 0x010203040506, mac = 0x112233445566;
+        byte[] report = Convert.FromHexString("040004002E0001020201020304050602001122334455660216");
+        if (SmartRouting.OtherHost(report, pc) != mac || SmartRouting.OtherHost(report, mac) != pc ||
+            SmartRouting.OtherHost(report, 0x1234) != 0) throw new InvalidOperationException("Host selection");
+        for (int i = 0; i < report.Length; ++i)
+            if (SmartRouting.OtherHost(report.AsSpan(0, i), pc) != 0) throw new InvalidOperationException("Short host list");
+        report[15] = 1;
+        if (SmartRouting.OtherHost(report, pc) != 0) throw new InvalidOperationException("Pending host");
+        byte[] swap = SmartRouting.TakeOver(mac);
+        if (swap.Length != 112 || !swap.AsSpan().StartsWith(Convert.FromHexString("040004001000665544332211620001E5")) ||
+            !swap.AsSpan().EndsWith(Convert.FromHexString("4B72656D6F746573636F7265A5")))
+            throw new InvalidOperationException("Takeover frame");
+        foreach (byte[] packet in new[] { SmartRouting.Identity(pc, mac, 900), SmartRouting.Playback(pc, mac, true),
+            SmartRouting.Playback(pc, mac, false) })
+        {
+            if (BinaryPrimitives.ReadUInt16LittleEndian(packet.AsSpan(12)) != packet.Length - 14 ||
+                packet.AsSpan().IndexOf("01:02:03:04:05:06"u8) < 0) throw new InvalidOperationException("Device info");
+        }
+        foreach (bool on in new[] { false, true })
+        {
+            var data = SmartRouting.Playback(pc, mac, on).AsSpan();
+            if (data.IndexOf("hostStreamingState"u8) < 0 || data.IndexOf(on ? "YES"u8 : "NO"u8) < 0 ||
+                data.IndexOf("playingApp"u8) < 0) throw new InvalidOperationException("Playback metadata");
+        }
+        var gate = new PlaybackGate();
+        for (int i = 0; i < 10; ++i)
+            if (gate.Accept(PlaybackIntent.SystemSound, i * 500)) throw new InvalidOperationException("System alert");
+        if (gate.Accept(PlaybackIntent.Application, 5000) || gate.Accept(PlaybackIntent.Idle, 6300) ||
+            gate.Accept(PlaybackIntent.Application, 6600) || gate.Accept(PlaybackIntent.Application, 7200) ||
+            !gate.Accept(PlaybackIntent.Application, 7800) || !new PlaybackGate().Accept(PlaybackIntent.Media, 1) ||
+            !new PlaybackGate().Accept(PlaybackIntent.Fullscreen, 1)) throw new InvalidOperationException("Playback timing");
+        Console.WriteLine("Passed Smart Routing host validation, wire format, alerts, media and games");
+    }
+
     internal static void Run()
     {
+        CheckRouting();
         const ulong peer = 0x112233445566;
         const string apple = "Apple:112233445566";
         static DeviceIdentity? Select(string? mode) => DeviceIdentity.Select(peer, mode, _ => { });

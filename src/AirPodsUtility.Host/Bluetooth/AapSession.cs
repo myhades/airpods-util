@@ -564,6 +564,11 @@ public sealed class AapSession : IAsyncDisposable
                     Log.Warn("aap", $"read: channel ended, Win32 error {error}{(error == 0 ? " (closed by the AirPods)" : "")}");
                     return SessionEnd.Failed;
                 }
+                if (_readBuffer[0] == ServicePipes.PlaybackQuery && count == 5)
+                {
+                    _ = ReplyPlaybackAsync(BinaryPrimitives.ReadInt32LittleEndian(_readBuffer.AsSpan(1)));
+                    continue;
+                }
                 if (_readBuffer[0] == ServicePipes.AapCallAudio && count >= 2)
                 {
                     bool on = _readBuffer[1] != 0;
@@ -632,6 +637,26 @@ public sealed class AapSession : IAsyncDisposable
             Log.Warn("aap", $"read failed: {e.GetType().Name} 0x{e.HResult:X8} {e.Message}");
             return SessionEnd.Failed;
         }
+    }
+
+    private int _checkingPlayback;
+
+    private async Task ReplyPlaybackAsync(int id)
+    {
+        if (Interlocked.Exchange(ref _checkingPlayback, 1) != 0) return;
+        try
+        {
+            var ct = _life.Token;
+            int intent = await Task.Run(() => Native.apu_audio_intent(Address), ct).ConfigureAwait(false);
+            byte[] message = new byte[6];
+            message[0] = ServicePipes.PlaybackReply;
+            BinaryPrimitives.WriteInt32LittleEndian(message.AsSpan(1), id);
+            message[5] = intent is >= 0 and <= 4 ? (byte)intent : (byte)5;
+            await WriteMessageAsync(message, false, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Log.Warn("playback", $"session check: {ex.Message}"); }
+        finally { Volatile.Write(ref _checkingPlayback, 0); }
     }
 
     private void OnPacket(ReadOnlySpan<byte> packet)
@@ -716,6 +741,11 @@ public sealed class AapSession : IAsyncDisposable
             {
                 _audioWindowStart = Environment.TickCount64;
             }
+        }
+        else if (opcode == 0x11)
+        {
+            // Smart Routing can include the remote device and application names.
+            Log.Info("aap", $"RX Smart Routing, {packet.Length} bytes");
         }
         else if (opcode == 0x31)
         {

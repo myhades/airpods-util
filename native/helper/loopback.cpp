@@ -3,6 +3,8 @@
 #include <mmreg.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+#include <audiopolicy.h>
+#include <endpointvolume.h>
 #include <ks.h>
 #include <ksmedia.h>
 #include <devicetopology.h>
@@ -350,6 +352,64 @@ private:
 };
 
 } // namespace
+
+// Inspect session metadata only. Never open a capture stream to decide routing.
+int32_t __stdcall apu_audio_intent(uint64_t btAddress)
+{
+    try {
+        winrt::check_hresult(ensure_mta());
+        auto const enumerator = winrt::create_instance<IMMDeviceEnumerator>(__uuidof(MMDeviceEnumerator));
+        auto const endpoint = find_pair_endpoint(enumerator.get(), btAddress, false);
+        if (!endpoint) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+        winrt::com_ptr<IAudioSessionManager2> manager;
+        winrt::com_ptr<IAudioSessionEnumerator> sessions;
+        winrt::check_hresult(endpoint->Activate(__uuidof(IAudioSessionManager2), CLSCTX_ALL, nullptr, manager.put_void()));
+        winrt::check_hresult(manager->GetSessionEnumerator(sessions.put()));
+        int count = 0;
+        winrt::check_hresult(sessions->GetCount(&count));
+        HWND const foreground = GetForegroundWindow();
+        DWORD frontPid = 0;
+        if (foreground) GetWindowThreadProcessId(foreground, &frontPid);
+        bool system = false, application = false, fullscreen = false, audible = false;
+        for (int i = 0; i < count; ++i) {
+            winrt::com_ptr<IAudioSessionControl> control;
+            AudioSessionState state;
+            if (FAILED(sessions->GetSession(i, control.put())) || FAILED(control->GetState(&state)) ||
+                state != AudioSessionStateActive) continue;
+            auto const details = control.try_as<IAudioSessionControl2>();
+            if (!details) continue;
+            if (details->IsSystemSoundsSession() == S_OK) {
+                system = true;
+                continue;
+            }
+            auto const volume = control.try_as<ISimpleAudioVolume>();
+            BOOL muted = FALSE;
+            float level = 1;
+            if (volume && ((SUCCEEDED(volume->GetMute(&muted)) && muted) ||
+                (SUCCEEDED(volume->GetMasterVolume(&level)) && level == 0))) continue;
+            application = true;
+            auto const meter = control.try_as<IAudioMeterInformation>();
+            float peak = 0;
+            if (!meter || FAILED(meter->GetPeakValue(&peak)) || peak > 0.0001f) audible = true;
+            DWORD pid = 0;
+            if (FAILED(details->GetProcessId(&pid)) || !pid) continue;
+            if (media_is_playing(pid)) return 3;
+            if (frontPid && pid == frontPid) {
+                RECT r{};
+                MONITORINFO m{};
+                m.cbSize = sizeof(m);
+                if (GetWindowRect(foreground, &r) && GetMonitorInfoW(MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL), &m)
+                    && r.left <= m.rcMonitor.left && r.top <= m.rcMonitor.top
+                    && r.right >= m.rcMonitor.right && r.bottom >= m.rcMonitor.bottom) fullscreen = true;
+            }
+        }
+        if (!application) return system ? 1 : 0;
+        if (!audible) return 0;
+        return fullscreen ? 4 : 2;
+    } catch (...) {
+        return winrt::to_hresult();
+    }
+}
 
 int32_t __stdcall apu_loopback_open(uint64_t btAddress, void** capture, uint32_t* period)
 {

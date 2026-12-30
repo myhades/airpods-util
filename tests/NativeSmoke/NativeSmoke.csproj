@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/AirPodsUtility.Service/Audio/HandsFreeAg.cs" Link="HandsFreeAg.cs" />
+    <Compile Include="../../src/AirPodsUtility.Service/Routing/SmartRouting.cs" Link="SmartRouting.cs" />
     <Compile Include="../../src/AirPodsUtility.Service/Bluetooth/DeviceIdentity.cs" Link="DeviceIdentity.cs" />
     <ProjectReference Include="../../src/AirPodsUtility.Host/AirPodsUtility.Host.csproj" />
   </ItemGroup>

@@ -27,12 +27,14 @@ internal sealed partial class HciProxy
     {
         lock (_gate)
         {
+            bool single = packets.Length >= 4 &&
+                BinaryPrimitives.ReadUInt16LittleEndian(packets.AsSpan(2)) + 4 == packets.Length;
             bool drop = true;
             bool any = false;
             ForEachPacket(packets, (handle, pb, payload) =>
             {
                 any = true;
-                if (!_links.TryGetValue(handle, out Link? link) || !OnWindowsPacketLocked(link, pb, payload))
+                if (!_links.TryGetValue(handle, out Link? link) || !OnWindowsPacketLocked(link, pb, payload, single))
                 {
                     drop = false;
                 }
@@ -47,7 +49,7 @@ internal sealed partial class HciProxy
     }
 
     // True when the packet is dropped.
-    private bool OnWindowsPacketLocked(Link link, int pb, Span<byte> payload)
+    private bool OnWindowsPacketLocked(Link link, int pb, Span<byte> payload, bool single)
     {
         if (pb == 1)
         {
@@ -72,7 +74,7 @@ internal sealed partial class HciProxy
         {
             return false;
         }
-        if (cid == a.MediaRemote && link.A2dpHeld)
+        if (cid == a.MediaRemote && (link.A2dpHeld || a.Gate != null || a.Starting))
         {
             link.DroppingPdu = BinaryPrimitives.ReadUInt16LittleEndian(payload) + 4 > payload.Length;
             return true;
@@ -98,11 +100,14 @@ internal sealed partial class HciProxy
                     AnswerWindowsLocked(link, a, label, signal);
                     return true;
                 }
+                if (single && data.Length == 3 && GateStartLocked(link, a, label)) return true;
                 a.Streaming = true;
                 break;
             case AvdtpSuspend:
                 a.WindowsStreaming = false;
-                if (link.A2dpHeld)
+                bool pending = a.Gate != null;
+                EndRouteLocked(link, a);
+                if (link.A2dpHeld || pending)
                 {
                     AnswerWindowsLocked(link, a, label, signal);
                     return true;
@@ -110,6 +115,8 @@ internal sealed partial class HciProxy
                 a.Streaming = false;
                 break;
             case AvdtpClose:
+            case 0x0A: // ABORT
+                EndRouteLocked(link, a);
                 a.WindowsStreaming = false;
                 a.Streaming = false;
                 break;
@@ -188,6 +195,7 @@ internal sealed partial class HciProxy
         if (link.Avdtp is not { } a || a.MediaRemote != 0)
         {
             // A new signaling channel starts a new stream session; no answer ends a restart of the old one any more.
+            if (link.Avdtp != null) EndRouteLocked(link, link.Avdtp);
             link.Avdtp = new AvdtpState { SignalLocal = local, SignalRemote = remote };
             EndA2dpRestartLocked(link);
             Log.Info("a2dp", $"{link.Address:X12}: AVDTP signaling 0x{local:X4}/0x{remote:X4}");
@@ -200,7 +208,7 @@ internal sealed partial class HciProxy
     // An inbound AVDTP response to our own SUSPEND or START: never reaches Windows.
     private static bool IsOwnAvdtpAnswer(Link link, ushort cid, ReadOnlySpan<byte> l2data) =>
         link.Avdtp is { OwnLabel: >= 0 } a && cid == a.SignalLocal && l2data.Length >= 2
-        && l2data[0] >> 4 == a.OwnLabel && (l2data[0] & 0x03) is 0x02 or 0x03;
+        && (l2data[1] & 63) == a.OwnSignal && l2data[0] >> 4 == a.OwnLabel && (l2data[0] & 0x03) is 0x02 or 0x03;
 
     private void OnOwnAvdtpAnswerLocked(Link link, ReadOnlySpan<byte> l2data)
     {
@@ -220,9 +228,13 @@ internal sealed partial class HciProxy
             }
             EndA2dpRestartLocked(link);
         }
-        else if (accepted)
+        else
         {
-            a.Streaming = true;
+            if (accepted && a.Starting && a.WindowsStreaming && link.Routing is { } route)
+                AnnounceLocked(link, route, true);
+            a.Starting = false;
+            a.Streaming = accepted && a.WindowsStreaming;
+            if (!accepted) EndRouteLocked(link, a);
         }
     }
 
@@ -249,19 +261,21 @@ internal sealed partial class HciProxy
             return;
         }
         link.A2dpHeld = false;
-        if (link.Avdtp is { } a && a.WindowsStreaming && !a.Streaming && a.Seid > 0)
+        if (link.Avdtp is { } a && a.WindowsStreaming && !a.Streaming && a.Seid > 0 && a.Gate == null && !a.Starting)
         {
             SendOwnAvdtpLocked(link, a, AvdtpStart);
         }
     }
 
-    private void SendOwnAvdtpLocked(Link link, AvdtpState a, byte signal)
+    private void SendOwnAvdtpLocked(Link link, AvdtpState a, byte signal, byte[]? routing = null)
     {
         // A label Windows is unlikely to use next, so its answer is told apart from Windows' own.
+        a.OwnSignal = signal;
         a.OwnLabel = (a.LastWindowsLabel + 8) & 0x0F;
         int sent = ++a.OwnSent;
         Log.Info("a2dp", $"{link.Address:X12}: our AVDTP {(signal == AvdtpSuspend ? "SUSPEND" : "START")} for SEID {a.Seid}");
-        SendL2capLocked(link, a.SignalRemote, [(byte)(a.OwnLabel << 4), signal, (byte)(a.Seid << 2)]);
+        SendL2capLocked(link, a.SignalRemote, [(byte)(a.OwnLabel << 4), signal, (byte)(a.Seid << 2)],
+            link.Aap?.RemoteCid ?? 0, routing);
         _ = OwnAvdtpTimeoutAsync(link, a, signal, sent);
     }
 
@@ -269,7 +283,7 @@ internal sealed partial class HciProxy
     // done, so the stream is started again afterwards (a START to a stream that still plays is only refused).
     private async Task OwnAvdtpTimeoutAsync(Link link, AvdtpState a, byte signal, int sent)
     {
-        await Task.Delay(AvdtpAnswerTimeout).ConfigureAwait(false);
+        await Task.Delay(a.Starting ? TimeSpan.FromSeconds(3) : AvdtpAnswerTimeout).ConfigureAwait(false);
         lock (_gate)
         {
             if (link.Avdtp != a || a.OwnLabel < 0 || a.OwnSent != sent
@@ -279,6 +293,8 @@ internal sealed partial class HciProxy
             }
             Log.Warn("a2dp", $"{link.Address:X12}: no answer to our AVDTP {(signal == AvdtpSuspend ? "SUSPEND" : "START")}");
             a.OwnLabel = -1;
+            if (a.Starting) a.Streaming = a.WindowsStreaming;
+            a.Starting = false;
             if (signal == AvdtpSuspend)
             {
                 a.Streaming = false;
@@ -314,7 +330,7 @@ internal sealed partial class HciProxy
     // Answers Windows' START or SUSPEND as accepted while the stream is held.
     private void AnswerWindowsLocked(Link link, AvdtpState a, byte label, byte signal)
     {
-        Log.Info("a2dp", $"{link.Address:X12}: Windows' AVDTP {(signal == AvdtpStart ? "START" : "SUSPEND")} answered here (stream held for the voice link)");
+        Log.Info("a2dp", $"{link.Address:X12}: Windows' AVDTP {(signal == AvdtpStart ? "START" : "SUSPEND")} answered locally");
         var frame = new byte[4 + 4 + 2];
         BinaryPrimitives.WriteUInt16LittleEndian(frame, (ushort)(link.Handle | (0b10 << 12)));
         BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(2), 4 + 2);
@@ -322,8 +338,15 @@ internal sealed partial class HciProxy
         BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(6), a.SignalLocal);
         frame[8] = (byte)((label << 4) | 0x02);
         frame[9] = signal;
+        // Never splice a local reply into a controller packet split across USB reads.
+        if (_aclRoute == Route.Windows)
+        {
+            _deferredReplies.Enqueue(frame);
+            return;
+        }
         _aclOut.Add(frame);
         _aclOut.End();
+        _wakeInput?.Invoke(false);
     }
 
     // Windows counts every ACL packet it sends until the controller reports it completed: a dropped one is reported here.
@@ -336,6 +359,7 @@ internal sealed partial class HciProxy
         byte[] e = [0x13, 5, 1, (byte)handle, (byte)(handle >> 8), 1, 0];
         _eventsOut.Add(e);
         _eventsOut.End();
+        _wakeInput?.Invoke(true);
     }
 
     /// <summary>Windows' view and the AirPods' real state of the A2DP stream on one link.</summary>
@@ -351,6 +375,11 @@ internal sealed partial class HciProxy
         /// <summary>Windows believes it streams (its START answered, by the AirPods or here).</summary>
         public bool WindowsStreaming;
         public int LastWindowsLabel;
+        public PlaybackGate? Gate;
+        public int Query;
+        public PlaybackIntent? PreviousIntent;
+        public bool Starting;
+        public byte OwnSignal;
         /// <summary>Transaction label of our command waiting for its answer, -1 when none.</summary>
         public int OwnLabel = -1;
         /// <summary>Our commands sent so far, so a timeout only acts for the command it was started for.</summary>

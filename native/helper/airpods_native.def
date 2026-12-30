@@ -9,6 +9,7 @@ EXPORTS
     apu_media_pause_all
     apu_media_resume_paused
     apu_media_forget
+    apu_audio_intent
     apu_audio_is_default_output
     apu_fp_set_ftz_daz
     apu_loopback_open

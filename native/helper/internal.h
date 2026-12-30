@@ -11,4 +11,6 @@ HRESULT ensure_mta();
 // CM failure.
 bool find_container_id(uint64_t address, GUID& containerId);
 
+bool media_is_playing(DWORD pid) noexcept;
+
 #endif

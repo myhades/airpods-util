@@ -39,10 +39,12 @@ internal sealed class RadioLink : IDisposable
         0xDB, 0x6D, 0xB7, 0x76, 0xDB, 0x6D, 0xDD, 0xB6, 0xDB, 0x77, 0x6D, 0xB6, 0xDD, 0xDB, 0x6D, 0xB7, 0x76, 0xDB, 0x6C,
     ];
     private static readonly byte[] H2Sequence = [0x08, 0x38, 0xC8, 0xF8];
+    private readonly WinUsbDevice.HciInput _eventInput = new();
+    private readonly WinUsbDevice.HciInput _aclInput = new();
     private readonly byte _eventPipe;
     private readonly byte _aclIn;
     private readonly byte _aclOut;
-    private readonly List<Thread> _workers = [];
+    private readonly List<(byte Pipe, Thread Worker)> _workers = [];
     private int _lost;
 
     public RadioLink(TcpClient client, WinUsbDevice device, HciProxy hci)
@@ -74,6 +76,7 @@ internal sealed class RadioLink : IDisposable
     /// <summary>Serves Windows' requests on the caller's thread until the device is detached, lost or disposed.</summary>
     public void Run()
     {
+        _hci.SetInputWake(events => (events ? _eventInput : _aclInput).Wake());
         _hci.SetSender(SendInternal);
         _hci.SetCommandSender(SendOwnCommand);
         _hci.CallAudioEnded += OnCallAudioEnded;
@@ -93,6 +96,7 @@ internal sealed class RadioLink : IDisposable
             _hci.CallAudioStarted -= OnCallAudioStarted;
             _hci.CallAudioEnded -= OnCallAudioEnded;
             _hci.SetCommandSender(null);
+            _hci.SetInputWake(null);
             _hci.SetSender(null);
             Stop();
         }
@@ -244,7 +248,9 @@ internal sealed class RadioLink : IDisposable
                 // Only while this transfer runs (Completed is set before the pipe's next one starts).
                 if (u.Running && u.Pipe != 0 && _device.TryGetPipeInterface(u.Pipe, out nint iface))
                 {
-                    WinUsbDevice.Abort(iface, u.Pipe);
+                    if (u.Pipe == _eventPipe) _eventInput.Wake();
+                    else if (u.Pipe == _aclIn) _aclInput.Wake();
+                    else WinUsbDevice.Abort(iface, u.Pipe);
                 }
                 Send(UsbIp.RetUnlinkFrame(seq, UsbIp.ECONNRESET));
             }
@@ -303,7 +309,7 @@ internal sealed class RadioLink : IDisposable
         }
         lock (_workers)
         {
-            _workers.Add(t);
+            _workers.Add((pipe, t));
         }
         t.Start();
         return q;
@@ -516,7 +522,7 @@ internal sealed class RadioLink : IDisposable
         var buffer = new byte[u.Length];
         bool events = pipe == _eventPipe;
         bool hci = events || pipe == _aclIn;
-        var read = hci ? new byte[u.Length] : buffer;
+        var input = events ? _eventInput : _aclInput;
         while (true)
         {
             if (hci)
@@ -532,7 +538,10 @@ internal sealed class RadioLink : IDisposable
                     return (0, (uint)queued, buffer[..queued], true, ended);
                 }
             }
-            int error = _device.Read(iface, pipe, read, out uint got);
+            int error;
+            uint got;
+            if (!hci) error = _device.Read(iface, pipe, buffer, out got);
+            else if (!input.Read(iface, u, out error, out got)) continue;
             if (error != 0)
             {
                 NoteError(error);
@@ -542,6 +551,7 @@ internal sealed class RadioLink : IDisposable
             {
                 return (0, got, buffer[..(int)got], false, false);
             }
+            var read = input.Buffer;
             if (events)
             {
                 // A transfer shorter than the read ends with a short packet: the controller's event ends there.
@@ -1204,6 +1214,8 @@ internal sealed class RadioLink : IDisposable
         {
             q.CompleteAdding();
         }
+        _eventInput.Stop();
+        _aclInput.Stop();
         // Blocked reads end once their pipes are aborted.
         foreach (byte pipe in _queues.Keys)
         {
@@ -1214,10 +1226,13 @@ internal sealed class RadioLink : IDisposable
         }
         lock (_workers)
         {
-            foreach (Thread t in _workers)
+            foreach (var (pipe, t) in _workers)
             {
-                t.Join(2000);
+                if (pipe == _eventPipe || pipe == _aclIn) t.Join();
+                else t.Join(2000);
             }
         }
+        _eventInput.Dispose();
+        _aclInput.Dispose();
     }
 }

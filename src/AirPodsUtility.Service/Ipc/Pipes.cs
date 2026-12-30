@@ -185,7 +185,11 @@ internal sealed class AapPipeServer(HciProxy hci)
                 {
                     break;
                 }
-                if (buffer[0] is Protocol.VoiceControl or Protocol.VoiceDownlink or Protocol.VoiceSilence)
+                if (buffer[0] == Protocol.PlaybackReply)
+                {
+                    hci.OnPlaybackReply(ch, buffer.AsSpan(0, n));
+                }
+                else if (buffer[0] is Protocol.VoiceControl or Protocol.VoiceDownlink or Protocol.VoiceSilence)
                 {
                     hci.OnVoiceMessage(ch, buffer.AsSpan(0, n));
                 }

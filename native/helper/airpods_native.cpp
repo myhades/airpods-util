@@ -6,6 +6,7 @@
 // calls work on threads without COM init (they run as implicit MTA). STA threads (WinForms UI)
 // stay STA; the watcher and the MMDevice objects are agile/both-threaded, so any thread works.
 #include <windows.h>
+#include <appmodel.h>
 #include <cfgmgr32.h>
 #include <mmdeviceapi.h>
 #include <audiopolicy.h>
@@ -595,6 +596,44 @@ void __stdcall apu_media_forget(void)
     ReleaseSRWLockExclusive(&g_watchLock);
     release_watch(watch);
     ReleaseSRWLockExclusive(&g_mediaLock);
+}
+
+bool media_is_playing(DWORD pid) noexcept
+{
+    // A media session can remain Playing while its renderer is paused, or play to another endpoint.
+    // Only trust the session belonging to this endpoint's active process.
+    try {
+        winrt::handle process{ OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
+        if (!process) return false;
+        wchar_t image[MAX_PATH]{}, app[512]{};
+        DWORD length = MAX_PATH;
+        UINT32 size = ARRAYSIZE(app);
+        bool const hasId = GetApplicationUserModelId(process.get(), &size, app) == ERROR_SUCCESS;
+        std::wstring name;
+        if (QueryFullProcessImageNameW(process.get(), 0, image, &length)) {
+            name.assign(image, length);
+            name.erase(0, name.find_last_of(L'\\') + 1);
+            if (name.size() > 4) name.resize(name.size() - 4);
+        }
+        auto const sessions = media_manager().GetSessions();
+        for (auto const& session : sessions) {
+            try {
+                if (!is_playing(session)) continue;
+                auto id = session.SourceAppUserModelId();
+                if (hasId && _wcsicmp(id.c_str(), app) == 0) return true;
+                if (name.empty()) continue;
+                auto const base = wcsrchr(id.c_str(), L'\\');
+                wchar_t const* token = base ? base + 1 : id.c_str();
+                if (_wcsnicmp(token, name.c_str(), name.size()) == 0 &&
+                    (token[name.size()] == 0 || token[name.size()] == L'.' || token[name.size()] == L'!')) return true;
+            } catch (...) {
+                // A session can close between enumeration and reading its properties.
+            }
+        }
+        return false;
+    } catch (...) {
+        return false;
+    }
 }
 
 int32_t __stdcall apu_audio_is_default_output(uint64_t btAddress)
