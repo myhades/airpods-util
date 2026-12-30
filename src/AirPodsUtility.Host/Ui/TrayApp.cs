@@ -180,6 +180,7 @@ internal sealed partial class TrayApp : ApplicationContext
     private void OnAttached(AapSession session)
     {
         session.Changed += OnSessionChanged;
+        session.RemoteDualLoss += OnRemoteDualLoss;
         Volatile.Write(ref _lastAttached, session.Address);
         lock (_linkLock)
         {
@@ -195,6 +196,7 @@ internal sealed partial class TrayApp : ApplicationContext
     private void OnDetached(AapSession session)
     {
         session.Changed -= OnSessionChanged;
+        session.RemoteDualLoss -= OnRemoteDualLoss;
         MarkDirty(Dirty.Session);
     }
 
@@ -253,6 +255,7 @@ internal sealed partial class TrayApp : ApplicationContext
     {
         if (up)
         {
+            _ui.Post(_ => CancelMediaReturn(), null);
             lock (_linkLock)
             {
                 if (_linkWaits.Remove(address, out TaskCompletionSource? wait))
@@ -866,6 +869,7 @@ internal sealed partial class TrayApp : ApplicationContext
         }
         Log.Info("ui", "exit requested");
         _exiting = true;
+        CancelMediaReturn();
         _playbackWatch?.Cancel();
         _playbackWatch?.Dispose();
         foreach (var pending in _connectCancels.Values.ToArray()) pending.Cancel();

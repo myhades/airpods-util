@@ -1004,8 +1004,12 @@ internal sealed partial class HciProxy
                             Log.Info("hci", $"ACL link 0x{handle:X3} to {link.Address:X12} closed, reason 0x{e[5]:X2}");
                             AclChanged?.Invoke(link.Address);
                         }
+                        // Local disconnect (0x16), reset, call and single-host losses never arm a return.
+                        bool candidate = e[5] is 0x08 or 0x13 && link.Did?.KeepHandsFreeControl == true &&
+                            link.Routing is { Call: false } && !link.CallAudio && link.Voice == null &&
+                            link.VoiceWanted == null && !link.MicStreaming && !link.MicReported;
                         EndVoiceOnLinkLossLocked(link);
-                        EndChannelLocked(link, Protocol.ErrorNotConnected);
+                        EndChannelLocked(link, Protocol.ErrorNotConnected, candidate);
                     }
                     break;
                 }
@@ -1901,12 +1905,12 @@ internal sealed partial class HciProxy
         return address;
     }
 
-    private static void EndChannelLocked(Link link, int error)
+    private static void EndChannelLocked(Link link, int error, bool candidate = false)
     {
         if (link.Aap is { } ch)
         {
             DropLocked(ch);
-            ch.End(error);
+            ch.End(error, candidate);
         }
     }
 
@@ -2249,14 +2253,15 @@ internal sealed class AapChannel
         p.Length >= 8 && p[0] == 0x04 && p[2] == 0x04 && p[4] == 0x58 && p[5] == 0x00 && p[6] == 0x01;
 
     /// <summary>Ends the channel: an open fails with <paramref name="error"/>, an open channel reports it to the app.</summary>
-    public void End(int error)
+    public void End(int error, bool candidate = false)
     {
         if (Opened.TrySetResult(error == 0 ? Protocol.ErrorNotConnected : error))
         {
             _messages.CompleteAdding();
             return;
         }
-        var m = new byte[5];
+        var m = new byte[candidate ? 6 : 5];
+        if (candidate) m[5] = 1;
         m[0] = Protocol.AapEnded;
         BinaryPrimitives.WriteInt32LittleEndian(m.AsSpan(1), error);
         Post(m);

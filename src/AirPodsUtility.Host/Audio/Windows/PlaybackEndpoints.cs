@@ -48,13 +48,13 @@ internal sealed class PlaybackEndpoints
         }
     }
 
-    // Only explicit user intent may page the device. ACL and AAP can both be live
+    // A short post-handoff playback window allows one request. ACL and AAP can both be live
     // while the render endpoint is unplugged, including after a local Disconnect.
     internal async Task<bool> EnsureAsync(ulong address, bool linked, CancellationToken ct,
-        int warmMs = 2000, int coldMs = 6000, int retryMs = 7000)
+        int warmMs = 2000, int coldMs = 6000, int retryMs = 7000, bool once = false)
     {
         long start = Environment.TickCount64;
-        for (int attempt = 1; attempt <= 2; attempt++)
+        for (int attempt = 1; attempt <= (once ? 1 : 2); attempt++)
         {
             if (await ReadAsync(address, ct).ConfigureAwait(false) == true) return true;
             int hr = await Task.Run(() => _request(address), ct).WaitAsync(ct).ConfigureAwait(false);
@@ -66,7 +66,7 @@ internal sealed class PlaybackEndpoints
                 return true;
             }
         }
-        Log.Warn("playback", $"{Mac.Format(address)}: render not active after two attempts");
+        Log.Warn("playback", $"{Mac.Format(address)}: render not active after {(once ? 1 : 2)} request(s)");
         return false;
     }
 }

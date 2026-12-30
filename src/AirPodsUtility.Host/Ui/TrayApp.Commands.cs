@@ -191,7 +191,7 @@ internal sealed partial class TrayApp
         }
     }
 
-    // ---- Connect / disconnect (only user clicks may page the AirPods) ----
+    // ---- Connect / disconnect (user actions and the selected dual-host media return) ----
 
     private async void Connect(ulong address)
     {
@@ -202,8 +202,9 @@ internal sealed partial class TrayApp
     }
 
     // The toast id of the failure, or null (connected, cancelled or already connecting).
-    private async Task<string?> ConnectCoreAsync(ulong address, (AapSession Pair, long Stamp)? silent = null)
+    private async Task<string?> ConnectCoreAsync(ulong address, (AapSession Pair, long Stamp)? silent = null, bool mediaReturn = false)
     {
+        CancelMediaReturn();
         if (!_connecting.Add(address))
         {
             Log.Info("ui", $"connect {Mac.Format(address)}: already connecting");
@@ -233,7 +234,7 @@ internal sealed partial class TrayApp
                 }
             }
             if (_exiting || _cancelled.Contains(address)) return null;
-            if (_offerByAddress.TryGetValue(address, out NearbyOffer? offer) && offer.State is OfferState.Offer or OfferState.Failed)
+            if (!mediaReturn && _offerByAddress.TryGetValue(address, out NearbyOffer? offer) && offer.State is OfferState.Offer or OfferState.Failed)
             {
                 Log.Info("ui", $"connect {Mac.Format(address)}: through the nearby offer ({offer.State})");
                 using var cancel = new CancellationTokenSource(LinkWait);
@@ -248,7 +249,7 @@ internal sealed partial class TrayApp
             {
                 failure = "bluetoothOff";
             }
-            else if (!await ConnectAudioAsync(address))
+            else if (!await ConnectAudioAsync(address, mediaReturn))
             {
                 failure = "connectFailed";
             }
@@ -266,7 +267,7 @@ internal sealed partial class TrayApp
     }
 
     // A live ACL can outlast the playback endpoint. Confirm both, then attach control.
-    private async Task<bool> ConnectAudioAsync(ulong address)
+    private async Task<bool> ConnectAudioAsync(ulong address, bool once = false)
     {
         using var cancel = new CancellationTokenSource(LinkWait);
         var link = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -280,7 +281,7 @@ internal sealed partial class TrayApp
         try
         {
             bool linked = _connections.IsLinkUp(address);
-            if (!await _connections.Playback.EnsureAsync(address, linked, cancel.Token)) return false;
+            if (!await _connections.Playback.EnsureAsync(address, linked, cancel.Token, once: once)) return false;
             if (!_connections.IsLinkUp(address)) await link.Task.WaitAsync(cancel.Token);
             cancel.Token.ThrowIfCancellationRequested();
             // Off the UI thread: the attach waits up to 10 s for the service's answer.
@@ -336,6 +337,7 @@ internal sealed partial class TrayApp
 
     private void Cancel(ulong address)
     {
+        CancelMediaReturn();
         if (!_connecting.Contains(address))
         {
             if (_checkingPlayback && _session?.Address == address) Disconnect(address, reconnect: false);
@@ -357,6 +359,8 @@ internal sealed partial class TrayApp
     // again: toast and resend the real devices and state.
     private async void Disconnect(ulong address, bool reconnect)
     {
+        CancelMediaReturn();
+        _manualDisconnectAt = Environment.TickCount64;
         if (_connections.Session?.Address == address)
         {
             await _mic.StopStreamAsync();

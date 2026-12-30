@@ -21,6 +21,13 @@ static async Task TestPlaybackAsync(CancellationToken ct)
         while (Volatile.Read(ref requests) == 0) await Task.Delay(1, ct);
     }
 
+    var gate = new MediaReturnGate();
+    foreach (int intent in new[] { 3, 3, 3, -1, 3, 3, 0, 0, 1, 2, 4, 3, 1, 3 })
+        if (gate.Accept(intent)) throw new InvalidOperationException("False media return");
+    if (!gate.Accept(3) || gate.Accept(3)) throw new InvalidOperationException("Media return edge");
+    if (await render.EnsureAsync(address, false, ct, coldMs: 15, once: true) || requests != 1)
+        throw new InvalidOperationException("Media return must request audio just once");
+    requests = 0;
     var warm = render.EnsureAsync(address, true, ct);
     await WaitForRequest();
     render.Notify(); // Another endpoint changed. An accepted request is not an active endpoint.

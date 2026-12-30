@@ -10,7 +10,8 @@ namespace AirPodsUtility.Service;
 ///     the pipe closes after a nonzero reply.
 ///   Open: app -> service = one AAP packet per message (max 1691 bytes).
 ///         service -> app = 0x00 + inbound AAP packet; 0x01 + u32 error when the channel ended (1167 link lost,
-///         0 closed by the AirPods), then the pipe closes; 0x03 + u8 call audio (Hands-Free) starting or up (1) or
+///         0 closed by the AirPods), optional u8 1 on a remote dual-host loss. Then the pipe closes;
+///         0x03 + u8 call audio (Hands-Free) starting or up (1) or
 ///         ended (0), sent before the call audio link is up, on change and on open.
 ///   Closing the pipe closes the channel.
 ///   HD voice (experimental; the service runs Hands-Free with the AirPods itself, see 0x27):

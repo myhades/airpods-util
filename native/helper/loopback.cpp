@@ -359,7 +359,11 @@ int32_t __stdcall apu_audio_intent(uint64_t btAddress)
     try {
         winrt::check_hresult(ensure_mta());
         auto const enumerator = winrt::create_instance<IMMDeviceEnumerator>(__uuidof(MMDeviceEnumerator));
-        auto const endpoint = find_pair_endpoint(enumerator.get(), btAddress, false);
+        // Zero is a local playback snapshot for a short post-handoff window.
+        // Never open a stream or change the default device.
+        winrt::com_ptr<IMMDevice> endpoint;
+        if (btAddress) endpoint = find_pair_endpoint(enumerator.get(), btAddress, false);
+        else winrt::check_hresult(enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, endpoint.put()));
         if (!endpoint) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
         winrt::com_ptr<IAudioSessionManager2> manager;
         winrt::com_ptr<IAudioSessionEnumerator> sessions;

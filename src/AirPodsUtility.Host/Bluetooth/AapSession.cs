@@ -123,6 +123,7 @@ public sealed class AapSession : IAsyncDisposable
 
     /// <summary>Every inbound packet (including 0x58 mic audio), before it is parsed.</summary>
     public event PacketHandler? PacketReceived;
+    internal event Action<ulong>? RemoteDualLoss;
 
     /// <summary>At most one per inbound packet or command; never raised when nothing changed.</summary>
     public event Action<DeviceChange>? Changed;
@@ -558,6 +559,9 @@ public sealed class AapSession : IAsyncDisposable
                     int error = BinaryPrimitives.ReadInt32LittleEndian(_readBuffer.AsSpan(1));
                     if (error == Native.ErrorDeviceNotConnected)
                     {
+                        if (count == 6 && _readBuffer[5] == 1 && State.Status == SessionStatus.Ready &&
+                            State.PrimaryEar == EarStatus.InEar && State.SecondaryEar == EarStatus.InEar)
+                            RemoteDualLoss?.Invoke(Address);
                         Log.Warn("aap", "read: channel ended, 1167 (device not connected)");
                         return SessionEnd.LinkLost;
                     }
