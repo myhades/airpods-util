@@ -600,65 +600,109 @@ void __stdcall apu_media_forget(void)
     ReleaseSRWLockExclusive(&g_mediaLock);
 }
 
-bool media_is_playing(DWORD pid, void** player) noexcept
-{
-    // A media session can remain Playing while its renderer is paused, or play to another endpoint.
-    // Only trust the session belonging to this endpoint's active process.
-    try {
+namespace {
+using Transport = GlobalSystemMediaTransportControlsSession;
+using Players = std::vector<Transport>;
+
+struct AppIdentity {
+    std::wstring id, name;
+    explicit AppIdentity(DWORD pid) {
         winrt::handle process{ OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) };
-        if (!process) return false;
+        if (!process) return;
         wchar_t image[MAX_PATH]{}, app[512]{};
         DWORD length = MAX_PATH;
         UINT32 size = ARRAYSIZE(app);
-        bool const hasId = GetApplicationUserModelId(process.get(), &size, app) == ERROR_SUCCESS;
-        std::wstring name;
+        if (GetApplicationUserModelId(process.get(), &size, app) == ERROR_SUCCESS) id = app;
         if (QueryFullProcessImageNameW(process.get(), 0, image, &length)) {
             name.assign(image, length);
             name.erase(0, name.find_last_of(L'\\') + 1);
             if (name.size() > 4) name.resize(name.size() - 4);
         }
-        bool found = false;
+    }
+    bool matches(const wchar_t* source) const {
+        if (!id.empty() && _wcsicmp(id.c_str(), source) == 0) return true;
+        auto const base = wcsrchr(source, L'\\');
+        wchar_t const* token = base ? base + 1 : source;
+        return !name.empty() && _wcsnicmp(token, name.c_str(), name.size()) == 0 &&
+            (token[name.size()] == 0 || token[name.size()] == L'.' || token[name.size()] == L'!');
+    }
+};
+}
+
+// Join the two snapshots once. Multiple processes can represent a single
+// media app, and multiple distinct transports can share its app ID.
+bool collect_playing(const std::vector<DWORD>& processes, void** players) noexcept
+{
+    try {
+        std::vector<AppIdentity> apps;
+        for (auto pid : processes) apps.emplace_back(pid);
+        Players matches;
         auto const sessions = media_manager().GetSessions();
         for (auto const& session : sessions) {
             try {
                 if (!is_playing(session)) continue;
                 auto id = session.SourceAppUserModelId();
-                auto const base = wcsrchr(id.c_str(), L'\\');
-                wchar_t const* token = base ? base + 1 : id.c_str();
-                bool byName = !name.empty() && _wcsnicmp(token, name.c_str(), name.size()) == 0 &&
-                    (token[name.size()] == 0 || token[name.size()] == L'.' || token[name.size()] == L'!');
-                if (!byName && !(hasId && _wcsicmp(id.c_str(), app) == 0)) continue;
-                if (!player) return true;
-                // Two active players (including tabs sharing a process) cannot
-                // be disambiguated by enumeration order. Never pause at random.
-                if (*player) {
-                    apu_finish_return(*player, 0);
-                    *player = nullptr;
-                    return true;
-                }
-                *player = winrt::detach_abi(GlobalSystemMediaTransportControlsSession(session));
-                found = true;
-            } catch (...) {
-                // A session can close between enumeration and reading its properties.
-            }
+                if (!std::any_of(apps.begin(), apps.end(), [&](auto const& a) { return a.matches(id.c_str()); })) continue;
+                if (!players) return true;
+                matches.push_back(session);
+            } catch (...) {} // One closing tab must not discard the others.
         }
-        return found;
-    } catch (...) {
-        return false;
-    }
+        if (matches.empty()) return false;
+        *players = new Players(std::move(matches));
+        return true;
+    } catch (...) { return false; }
 }
 
 namespace {
-struct SwitchWatch {
-    uint64_t address;
-    GlobalSystemMediaTransportControlsSession session{nullptr};
+struct WatchedPlayer {
+    Transport session{nullptr};
     std::shared_ptr<std::atomic<int64_t>> paused = std::make_shared<std::atomic<int64_t>>(0);
     winrt::event_token playback{}, media{};
-    ~SwitchWatch() {
+    ~WatchedPlayer() {
         try { if (playback) session.PlaybackInfoChanged(playback); } catch (...) {}
         try { if (media) session.MediaPropertiesChanged(media); } catch (...) {}
     }
 };
+
+struct SwitchWatch {
+    uint64_t address;
+    std::vector<std::unique_ptr<WatchedPlayer>> players;
+};
+
+// Dispatch the whole batch before waiting. A hung app costs one shared
+// timeout, not another 200 ms per player against the standby deadline.
+bool command_group(const Players& sessions, Players* resumed = nullptr) {
+    using namespace std::chrono;
+    using namespace winrt::Windows::Foundation;
+    std::vector<std::pair<Transport, IAsyncOperation<bool>>> pending;
+    pending.reserve(sessions.size());
+    if (resumed) resumed->reserve(sessions.size());
+    bool complete = !sessions.empty();
+    for (auto const& session : sessions) {
+        try {
+            auto info = session.GetPlaybackInfo();
+            if (resumed) {
+                if (info.PlaybackStatus() != PlaybackStatus::Paused || !info.Controls().IsPlayEnabled()) continue;
+                pending.emplace_back(session, session.TryPlayAsync());
+            } else if (info.PlaybackStatus() == PlaybackStatus::Playing) {
+                if (!info.Controls().IsPauseEnabled()) { complete = false; continue; }
+                pending.emplace_back(session, session.TryPauseAsync());
+            }
+        } catch (...) { complete = false; }
+    }
+    auto deadline = steady_clock::now() + milliseconds(resumed ? 500 : 200);
+    for (auto& [session, op] : pending) {
+        try {
+            auto remaining = (std::max)(steady_clock::duration::zero(), deadline - steady_clock::now());
+            if (op.wait_for(duration_cast<TimeSpan>(remaining)) == AsyncStatus::Started) {
+                complete = false;
+                op.Cancel();
+            } else if (!op.GetResults()) complete = false;
+            else if (resumed) resumed->push_back(session);
+        } catch (...) { complete = false; }
+    }
+    return complete;
+}
 
 int64_t utc_ms() {
     using namespace std::chrono;
@@ -709,28 +753,30 @@ void* __stdcall apu_watch_switch(uint64_t address)
         auto watch = std::make_unique<SwitchWatch>();
         void* retained = nullptr;
         int intent = audio_intent(address, &retained);
-        if (!retained) return nullptr;
-        winrt::attach_abi(watch->session, retained);
-        if (intent != 3 || !is_playing(watch->session)) return nullptr;
+        std::unique_ptr<Players> sessions(static_cast<Players*>(retained));
+        if (intent != 3 || !sessions) return nullptr;
         watch->address = address;
-        // The callbacks retain only a timestamp. Never choose a different
-        // session by app name, even if it belongs to the same browser.
-        auto paused = watch->paused;
-        watch->playback = watch->session.PlaybackInfoChanged([paused](auto const& sender, auto const&) {
+        for (auto const& session : *sessions) {
             try {
-                auto status = sender.GetPlaybackInfo().PlaybackStatus();
-                if (status == PlaybackStatus::Paused) {
-                    int64_t empty = 0;
-                    paused->compare_exchange_strong(empty, utc_ms());
-                } else {
-                    paused->store(0);
-                }
-            } catch (...) { paused->store(0); }
-        });
-        watch->media = watch->session.MediaPropertiesChanged([paused](auto const&, auto const&) {
-            if (paused->load() > 0) paused->store(-1);
-        });
-        return watch.release();
+                auto p = std::make_unique<WatchedPlayer>();
+                p->session = session;
+                auto paused = p->paused;
+                p->playback = session.PlaybackInfoChanged([paused](auto const& sender, auto const&) {
+                    try {
+                        auto status = sender.GetPlaybackInfo().PlaybackStatus();
+                        if (status == PlaybackStatus::Paused) {
+                            int64_t empty = 0;
+                            paused->compare_exchange_strong(empty, utc_ms());
+                        } else paused->store(0);
+                    } catch (...) { paused->store(0); }
+                });
+                p->media = session.MediaPropertiesChanged([paused](auto const&, auto const&) {
+                    if (paused->load() > 0) paused->store(-1);
+                });
+                watch->players.push_back(std::move(p));
+            } catch (...) {} // Session disappeared between snapshots.
+        }
+        return watch->players.empty() ? nullptr : watch.release();
     } catch (...) { return nullptr; }
 }
 
@@ -740,12 +786,9 @@ int32_t __stdcall apu_pause_switch(void* ptr)
     if (!watch) return 0;
     try {
         winrt::check_hresult(ensure_mta());
-        auto info = watch->session.GetPlaybackInfo();
-        if (info.PlaybackStatus() == PlaybackStatus::Paused) return 1;
-        if (info.PlaybackStatus() != PlaybackStatus::Playing || !info.Controls().IsPauseEnabled()) return 0;
-        // Never send a global media key. Only the original AirPods player
-        // can be interrupted, including while its endpoint is migrating.
-        return apu_finish_return(winrt::detach_abi(GlobalSystemMediaTransportControlsSession(watch->session)), 1);
+        Players targets;
+        for (auto const& p : watch->players) targets.push_back(p->session);
+        return command_group(targets) ? 1 : 0;
     } catch (...) { return winrt::to_hresult(); }
 }
 
@@ -756,42 +799,45 @@ int32_t __stdcall apu_finish_switch(void* ptr, int64_t movedAt, void** resumed)
     if (!watch || !movedAt) return 0;
     try {
         winrt::check_hresult(ensure_mta());
-        auto const stopped = watch->paused->load();
-        // The sink yields first, then an idle report, then the new source.
-        if (stopped < movedAt - 1800 || stopped > movedAt + 650 || utc_ms() - movedAt > 13000) return -1;
-        // A transport can stay Playing while rendering nothing or playing to
-        // a different device. Only another stream on this pair can conflict.
+        if (utc_ms() - movedAt > 13000) return -1;
+        // Test the endpoint once, before the first resume changes its intent.
         int intent = apu_audio_intent(watch->address);
         if (intent < 0 || intent >= 2) return -2;
-        auto info = watch->session.GetPlaybackInfo();
-        if (info.PlaybackStatus() != PlaybackStatus::Paused || !info.Controls().IsPlayEnabled()) return -3;
-        if (apu_standby_route(watch->address, 0) != 1 || watch->paused->load() != stopped) return -4;
-        auto op = watch->session.TryPlayAsync();
-        if (op.wait_for(std::chrono::milliseconds(500)) == winrt::Windows::Foundation::AsyncStatus::Started) {
-            op.Cancel();
-            return 0;
+        if (apu_standby_route(watch->address, 0) != 1) return -4;
+        Players targets;
+        for (auto const& p : watch->players) {
+            auto const stopped = p->paused->load();
+            if (stopped >= movedAt - 1800 && stopped <= movedAt + 650) targets.push_back(p->session);
         }
-        if (!op.GetResults()) return 0;
-        *resumed = winrt::detach_abi(GlobalSystemMediaTransportControlsSession(watch->session));
-        return 1;
+        auto started = std::make_unique<Players>();
+        command_group(targets, started.get());
+        auto count = static_cast<int32_t>(started->size());
+        if (count) *resumed = started.release();
+        return count;
     } catch (...) { return winrt::to_hresult(); }
 }
 
-// Consume only the session retained at the standby playback edge. Never
-// pause the current global transport or join automatic ear-detection resume.
+// Consume exactly the standby group, or the successful subset of an arrow
+// resume. Neither is part of automatic ear-detection playback.
 int32_t __stdcall apu_finish_return(void* player, int32_t pause)
 {
-    if (!player) return 0;
-    GlobalSystemMediaTransportControlsSession session{player, winrt::take_ownership_from_abi};
+    std::unique_ptr<Players> sessions(static_cast<Players*>(player));
+    if (!sessions) return 0;
     try {
         winrt::check_hresult(ensure_mta());
-        if (!pause || !is_playing(session)) return 1;
-        auto op = session.TryPauseAsync();
-        if (op.wait_for(std::chrono::milliseconds(200)) == winrt::Windows::Foundation::AsyncStatus::Started) {
-            op.Cancel();
-            return 0;
+        // A second player may have started during the five-second hold.
+        // Query the virtual device directly, even if Windows changed defaults.
+        if (pause == 2) {
+            void* latest = nullptr;
+            audio_intent(0, &latest, true);
+            std::unique_ptr<Players> extra(static_cast<Players*>(latest));
+            if (extra) {
+                for (auto const& session : *extra)
+                    if (std::find(sessions->begin(), sessions->end(), session) == sessions->end())
+                        sessions->push_back(session);
+            }
         }
-        return op.GetResults() ? 1 : 0;
+        return !pause || command_group(*sessions) ? 1 : 0;
     } catch (...) { return winrt::to_hresult(); }
 }
 

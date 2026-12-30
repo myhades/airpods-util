@@ -2,7 +2,8 @@ namespace AirPodsUtility.Host.Core;
 
 internal enum Interruption { Disconnect, LinkLost, OutputLost, Handoff }
 
-// One owner per physical connection. Replacing the AAP pipe neither pauses
+// One owner per physical connection. Each native handle owns the full session group.
+// Replacing the AAP pipe neither pauses
 // a player nor discards the proof that it was playing on this endpoint.
 internal sealed class PlaybackGuard : IDisposable
 {
@@ -71,7 +72,13 @@ internal sealed class PlaybackGuard : IDisposable
                     }
                 }
                 nint current = _capture(Address);
-                if (current != 0) return current;
+                if (current != 0)
+                {
+                    // A second app can publish Playing while only the first
+                    // has opened WASAPI. Keep the first snapshot usable now.
+                    if (subscribe) _ = RefreshAfterRenderAsync();
+                    return current;
+                }
                 await Task.Delay(150).ConfigureAwait(false);
                 lock (_gate) { if (_closed) return (nint)0; }
                 return _capture(Address);
@@ -114,6 +121,16 @@ internal sealed class PlaybackGuard : IDisposable
         });
     }
 
+    private async Task RefreshAfterRenderAsync()
+    {
+        await Task.Delay(150).ConfigureAwait(false);
+        lock (_gate)
+        {
+            if (_closed || _paused != null || _worker != null) return;
+            StartSample();
+        }
+    }
+
     internal Task<bool> Interrupt(Interruption reason)
     {
         lock (_gate)
@@ -124,7 +141,7 @@ internal sealed class PlaybackGuard : IDisposable
             var player = _player;
             if (player == null)
             {
-                Log.Info("playback", $"{reason}: no matching player on this output");
+                Log.Info("playback", $"{reason}: no matching media on this output");
                 return Task.FromResult(false);
             }
             var pause = _paused = Task.Run(async () =>
@@ -134,7 +151,7 @@ internal sealed class PlaybackGuard : IDisposable
                     nint handle = await player.ConfigureAwait(false);
                     if (handle == 0) return false;
                     int result = _pause(handle);
-                    Log.Info("playback", $"{reason}: interrupted player pause={result}");
+                    Log.Info("playback", $"{reason}: interrupted group pause={result}");
                     return result == 1;
                 }
                 catch (Exception ex) { Log.Warn("playback", $"Pause failed: {ex.Message}"); return false; }

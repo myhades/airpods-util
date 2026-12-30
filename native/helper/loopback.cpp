@@ -566,7 +566,7 @@ int32_t __stdcall apu_standby_prime(uint64_t address, void* stop)
 }
 
 // Inspect session metadata only. Never open a capture stream to decide routing.
-int32_t audio_intent(uint64_t btAddress, void** player)
+int32_t audio_intent(uint64_t btAddress, void** player, bool standby)
 {
     try {
         winrt::check_hresult(ensure_mta());
@@ -574,7 +574,8 @@ int32_t audio_intent(uint64_t btAddress, void** player)
         // Zero is a local playback snapshot for a short post-handoff window.
         // Never open a stream or change the default device.
         winrt::com_ptr<IMMDevice> endpoint;
-        if (btAddress) endpoint = find_pair_endpoint(enumerator.get(), btAddress, false);
+        if (standby) endpoint = standby_device(enumerator.get());
+        else if (btAddress) endpoint = find_pair_endpoint(enumerator.get(), btAddress, false);
         else winrt::check_hresult(enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, endpoint.put()));
         if (!endpoint) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
         winrt::com_ptr<IAudioSessionManager2> manager;
@@ -587,7 +588,7 @@ int32_t audio_intent(uint64_t btAddress, void** player)
         DWORD frontPid = 0;
         if (foreground) GetWindowThreadProcessId(foreground, &frontPid);
         bool system = false, application = false, fullscreen = false, audible = false;
-        DWORD mediaPid = 0;
+        std::vector<DWORD> processes;
         for (int i = 0; i < count; ++i) {
             winrt::com_ptr<IAudioSessionControl> control;
             AudioSessionState state;
@@ -610,11 +611,7 @@ int32_t audio_intent(uint64_t btAddress, void** player)
             if (!meter || FAILED(meter->GetPeakValue(&peak)) || peak > 0.0001f) audible = true;
             DWORD pid = 0;
             if (FAILED(details->GetProcessId(&pid)) || !pid) continue;
-            if (mediaPid == pid) continue;
-            if (media_is_playing(pid, player)) {
-                if (!player || !*player) return 3;
-                mediaPid = pid;
-            }
+            if (std::find(processes.begin(), processes.end(), pid) == processes.end()) processes.push_back(pid);
             if (frontPid && pid == frontPid) {
                 RECT r{};
                 MONITORINFO m{};
@@ -624,7 +621,7 @@ int32_t audio_intent(uint64_t btAddress, void** player)
                     && r.right >= m.rcMonitor.right && r.bottom >= m.rcMonitor.bottom) fullscreen = true;
             }
         }
-        if (mediaPid) return 3;
+        if (!processes.empty() && collect_playing(processes, player)) return 3;
         if (!application) return system ? 1 : 0;
         if (!audible) return 0;
         return fullscreen ? 4 : 2;

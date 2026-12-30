@@ -3,6 +3,7 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/AirPodsUtility.Service/Routing/RoutingAnnouncement.cs" Link="RoutingAnnouncement.cs" />
     <Compile Include="../../src/AirPodsUtility.Service/Audio/HandsFreeAg.cs" Link="HandsFreeAg.cs" />
     <Compile Include="../../src/AirPodsUtility.Service/Routing/SmartRouting.Reader.cs" Link="SmartRouting.Reader.cs" />
     <Compile Include="../../src/AirPodsUtility.Service/Routing/SmartRouting.cs" Link="SmartRouting.cs" />

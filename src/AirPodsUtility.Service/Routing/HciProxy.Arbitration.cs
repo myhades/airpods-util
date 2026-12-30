@@ -21,12 +21,9 @@ internal sealed partial class HciProxy
         }
         if (link.MediaSource != route.Peer && !(fresh && route.PeerScore >= 200)) return false;
         if (++_nextRequest == 0) _nextRequest = 65536;
-        a.Gate = null;
-        a.Query = 0;
-        a.Negotiating = _nextRequest;
-        a.StartRoute = route;
+        a.Negotiate(route, _nextRequest);
         route.RequestedAt = now;
-        route.TakeoverPending = route.Advertised = true;
+        route.Request();
         // The current owner uses these two frames to label its reverse banner.
         SendL2capLocked(link, ch.RemoteCid, SmartRouting.Identity(_localAddress, route.Peer, 0, route.MacLabel),
             ch.RemoteCid, SmartRouting.Playback(_localAddress, route.Peer, true, route.MacLabel));
@@ -45,8 +42,7 @@ internal sealed partial class HciProxy
                 link.Avdtp != a || a.Negotiating != id) return;
             if (link.Aap != ch || !ch.IsOpen || link.Routing != route)
             {
-                a.Negotiating = 0;
-                a.StartRoute = null;
+                a.CancelStart();
                 if (link.Aap is { IsOpen: true } active && (link.Routing != null || link.SourceCall ||
                     link.HandoffUntil > Environment.TickCount64))
                     RestartGateLocked(link, active, a, link.SourceCall);
@@ -59,16 +55,13 @@ internal sealed partial class HciProxy
 
     private void RestartGateLocked(Link link, AapChannel ch, AvdtpState a, bool waitForPause)
     {
-        a.Query = 0;
-        a.PreviousIntent = null;
-        a.Gate = new PlaybackGate(waitForPause);
-        _ = CheckPlaybackAsync(link, ch, a, a.Gate);
+        var gate = a.Classify(waitForPause);
+        _ = CheckPlaybackAsync(link, ch, a, gate);
     }
 
     private void WaitForNewEdgeLocked(Link link, AapChannel ch, AvdtpState a)
     {
-        a.Negotiating = 0;
-        a.StartRoute = null;
+        a.CancelStart();
         if (link.Routing is { Advertised: true } route) AnnounceLocked(link, route, false);
         if (a.WindowsStreaming && !a.Streaming) RestartGateLocked(link, ch, a, true);
     }
@@ -121,7 +114,7 @@ internal sealed partial class HciProxy
                 if (allow && (local || route.OwnsAudio) && !route.Yielding)
                 {
                     release = [4, 0, 4, 0, 9, 0, 6, 0, 0, 0, 0];
-                    route.Yielding = true;
+                    route.Yield();
                 }
                 SendL2capLocked(link, ch.RemoteCid, SmartRouting.Answer(route.Peer, msg.Id, score, allow), ch.RemoteCid, release);
                 Log.Info("route", $"Incoming arbitration peer={msg.Score}, local={score}, allowed={allow}");
@@ -150,7 +143,7 @@ internal sealed partial class HciProxy
                     (msg.Kind is SmartRouting.Kind.Reverse or SmartRouting.Kind.Manual ||
                      msg.Kind == SmartRouting.Kind.Takeover && msg.Score >= 301))
                 {
-                    route.Yielding = true;
+                    route.Yield();
                     SendL2capLocked(link, ch.RemoteCid, [4, 0, 4, 0, 9, 0, 6, 0, 0, 0, 0]);
                 }
                 break;

@@ -3,8 +3,59 @@ using AirPodsUtility.Host.Ui;
 
 internal static class GuardChecks
 {
+    private static void CheckRouting()
+    {
+        var route = new AirPodsUtility.Service.RoutingAnnouncement();
+        if (route.Publish(true, initial: true) != (true, false)) throw new Exception("Initial claim");
+        route.Yield();
+        if (!route.Yielding || !route.Announced || route.Publish(false) != (true, false))
+            throw new Exception("Yield sent a second release");
+        route.Request();
+        route.Start();
+        if (!route.TakeoverPending || !route.Advertised || route.Publish(true) != (false, true))
+            throw new Exception("Duplicate playback score");
+        route.Publish(false);
+        route.Start();
+        if (route.Publish(true) != (true, true)) throw new Exception("Direct START");
+        route.Yield();
+        route.OwnershipRestored();
+        if (!route.Announced || route.Yielding) throw new Exception("Ownership restoration");
+        route.Publish(false);
+        route.Request();
+        if (route.Publish(false) != (true, false) || route.TakeoverPending) throw new Exception("Late grant");
+    }
+
+    private static void CheckRecovery()
+    {
+        var cycle = new MediaReturnCycle(7);
+        cycle.Prepared();
+        int retire = cycle.Retire();
+        if (!cycle.BeginWatch()) throw new Exception("Lost during retirement");
+        cycle.Arm(retire);
+        int join = cycle.Join(() => Task.FromResult<string?>(null));
+        if (!cycle.Current(join) || cycle.Connection == null) throw new Exception("Passive join");
+        int play = cycle.Return(4700);
+        cycle.EndJoin(join);
+        cycle.EndWatch();
+        if (!cycle.Current(play) || cycle.BeginWatch() || cycle.Deadline != 4700 || cycle.Return(9000) >= 0)
+            throw new Exception("Overlapping playback extended deadline");
+        cycle.Pause(play);
+        if (cycle.Deadline != 0 || cycle.State != MediaReturnCycle.Phase.Pausing) throw new Exception("Pause");
+        cycle.Arm(play);
+        if (cycle.Connection != null || !cycle.BeginWatch()) throw new Exception("Stale connection");
+        int next = cycle.Return(9600);
+        cycle.Arm(play);
+        if (!cycle.Current(next)) throw new Exception("Stale completion");
+        cycle.Close();
+        cycle.Arm(next);
+        if (cycle.BeginWatch() || cycle.State != MediaReturnCycle.Phase.Closed) throw new Exception("Reopened");
+        Console.WriteLine("Passed claim, yield, stale retirement, passive promotion, deadline and cancellation");
+    }
+
     internal static async Task RunAsync(CancellationToken ct)
     {
+        CheckRouting();
+        CheckRecovery();
         foreach (var first in Enum.GetValues<Interruption>())
         {
             int calls = 0;

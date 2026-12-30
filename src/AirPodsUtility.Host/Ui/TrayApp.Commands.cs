@@ -287,7 +287,7 @@ internal sealed partial class TrayApp
                 // A page timeout ends within the normal budget. If the ACL is
                 // already up, let profile discovery finish without paging again.
                 if (!once || !_connections.IsLinkUp(address)) return false;
-                if (_passiveJoin == address)
+                if (PassiveJoin(address))
                 {
                     if (!await WaitForPassiveRenderAsync(address, cancel.Token)) return false;
                 }
@@ -374,7 +374,7 @@ internal sealed partial class TrayApp
     {
         CancelMediaReturn();
         _manualDisconnectAt = Environment.TickCount64;
-        if (_standby?.Address == address) await CloseStandbyAsync();
+        if (Standby?.Address == address) await CloseStandbyAsync();
         if (_connections.Session?.Address == address)
         {
             await _mic.StopStreamAsync();

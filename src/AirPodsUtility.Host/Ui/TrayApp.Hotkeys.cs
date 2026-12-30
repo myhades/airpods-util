@@ -199,7 +199,7 @@ internal sealed partial class TrayApp
         // Toggle during profile discovery means "finish connecting".
         if (pending && toggle)
         {
-            if (_passiveJoin == address) await TakeBackAsync(address);
+            if (PassiveJoin(address)) await TakeBackAsync(address);
             return;
         }
         bool connect = toggle ? !connected : group[0].EndsWith(".on", StringComparison.Ordinal);

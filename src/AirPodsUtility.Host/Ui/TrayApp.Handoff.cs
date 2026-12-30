@@ -80,7 +80,7 @@ internal sealed partial class TrayApp
         {
             if (_connecting.Contains(id))
             {
-                if (_passiveJoin != id || _passiveConnection is not { } pending || await pending != null ||
+                if (!PassiveJoin(id) || _cycle?.Connection is not { } pending || await pending != null ||
                     _exiting || _connections.Session?.Address != id) return;
             }
             if (_connections.Session?.Address != id ||

@@ -263,7 +263,7 @@ internal sealed partial class TrayApp : ApplicationContext
         {
             _ui.Post(_ =>
             {
-                if (_standby?.Address == address) _ = _standby.StopFollowingAsync();
+                if (Standby?.Address == address) _ = Standby.StopFollowingAsync();
             }, null);
         }
         if (up)
@@ -290,12 +290,12 @@ internal sealed partial class TrayApp : ApplicationContext
             _ui.Post(_ =>
             {
                 if (_settings.Get(address).ReconnectOnPlayback) return;
-                if ((_returning == address || _passiveJoin == address) &&
+                if ((Returning(address) || PassiveJoin(address)) &&
                     _connectCancels.TryGetValue(address, out var pending)) pending.Cancel();
-                if (_standby?.Address != address) return;
+                if (Standby?.Address != address) return;
                 CancelMediaReturn();
                 _lastPrepareAt = -10_000;
-                RetireWhenIdle(_standby);
+                RetireWhenIdle(Standby);
             }, null);
         }
         lock (_hostSettingsLock)
@@ -417,7 +417,7 @@ internal sealed partial class TrayApp : ApplicationContext
                         _ = _connections.PlayerFor(address)?.Refresh();
                         await RestoreOutputAsync(address);
                         if (ct.IsCancellationRequested || _exiting) return;
-                        if (_passiveJoin != address)
+                        if (!PassiveJoin(address))
                             ShowStatus(_session, "connected", Text("status.connected"));
                     }
                     else ShowDeparture(_session);

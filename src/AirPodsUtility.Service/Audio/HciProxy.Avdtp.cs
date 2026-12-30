@@ -81,11 +81,11 @@ internal sealed partial class HciProxy
             if (a.AwaitMedia == route && a.LastMediaAt - route.LastSwitch < 1000 &&
                 a.OwnLabel < 0 && !a.Streaming && !a.Starting && CanSwitch(link, route))
             {
-                a.WindowsStreaming = true;
+                a.WindowsStart();
                 ReleaseStartLocked(link, a, route);
             }
         }
-        if (cid == a.MediaRemote && (link.A2dpHeld || a.Gate != null || a.Negotiating != 0 || a.Starting || a.SwitchAfterSuspend != null))
+        if (cid == a.MediaRemote && (link.A2dpHeld || a.StartPending || a.SwitchAfterSuspend != null))
         {
             link.DroppingPdu = BinaryPrimitives.ReadUInt16LittleEndian(payload) + 4 > payload.Length;
             return true;
@@ -108,17 +108,17 @@ internal sealed partial class HciProxy
         {
             case AvdtpStart:
                 a.AwaitMedia = null;
-                a.WindowsStreaming = true;
+                a.WindowsStart();
                 if (link.A2dpHeld)
                 {
                     AnswerWindowsLocked(link, a, label, signal);
                     return true;
                 }
                 if (single && data.Length == 3 && GateStartLocked(link, a, label)) return true;
-                a.Streaming = true;
+                a.SinkChanged(true);
                 break;
             case AvdtpSuspend:
-                a.WindowsStreaming = false;
+                a.WindowsStop();
                 bool pending = a.Gate != null || a.Negotiating != 0;
                 EndRouteLocked(link, a);
                 if (link.A2dpHeld || pending)
@@ -126,13 +126,12 @@ internal sealed partial class HciProxy
                     AnswerWindowsLocked(link, a, label, signal);
                     return true;
                 }
-                a.Streaming = false;
+                a.SinkChanged(false);
                 break;
             case AvdtpClose:
             case 0x0A: // ABORT
                 EndRouteLocked(link, a);
-                a.WindowsStreaming = false;
-                a.Streaming = false;
+                a.StopStream();
                 break;
         }
         return false;
@@ -233,7 +232,7 @@ internal sealed partial class HciProxy
         Log.Info("a2dp", $"{link.Address:X12}: our AVDTP {(signal == AvdtpSuspend ? "SUSPEND" : "START")} {(accepted ? "accepted" : $"rejected, error 0x{(l2data.Length > 2 ? l2data[2] : 0):X2}")}");
         if (signal == AvdtpSuspend)
         {
-            a.Streaming = !accepted;
+            a.SinkChanged(!accepted);
             ContinueVoiceAfterSuspendLocked(link);
             if (a.SwitchAfterSuspend is { } requested)
             {
@@ -253,9 +252,8 @@ internal sealed partial class HciProxy
             if (accepted && a.Starting && a.WindowsStreaming && link.Routing is { } route &&
                 a.StartRoute == route && !route.Call)
                 AnnounceLocked(link, route, true);
-            a.StartRoute = null;
-            a.Starting = false;
-            a.Streaming = accepted && a.WindowsStreaming;
+            a.CancelStart();
+            a.SinkChanged(accepted && a.WindowsStreaming);
             if (!accepted) EndRouteLocked(link, a);
         }
     }
@@ -318,13 +316,12 @@ internal sealed partial class HciProxy
             a.SwitchAfterSuspend = null;
             if (a.Starting)
             {
-                a.Streaming = a.WindowsStreaming;
+                a.SinkChanged(a.WindowsStreaming);
                 EndRouteLocked(link, a);
             }
-            a.Starting = false;
             if (signal == AvdtpSuspend)
             {
-                a.Streaming = false;
+                a.SinkChanged(false);
                 ContinueVoiceAfterSuspendLocked(link);
                 EndA2dpRestartLocked(link);
             }
@@ -398,19 +395,58 @@ internal sealed partial class HciProxy
         public ushort MediaRemote;
         /// <summary>ACP SEID of the stream (the AirPods' sink endpoint).</summary>
         public byte Seid;
-        /// <summary>The AirPods stream (Windows' START went through, or ours was accepted).</summary>
-        public bool Streaming;
-        /// <summary>Windows believes it streams (its START answered, by the AirPods or here).</summary>
-        public bool WindowsStreaming;
+        // A Windows START can be acknowledged while the sink is suspended.
+        // Voice holds can also leave only the sink draining. Keep both facts.
+        private enum Stream { Idle, WindowsOnly, Both, Draining }
+        private Stream _stream;
+        public bool Streaming => _stream is Stream.Both or Stream.Draining;
+        public bool WindowsStreaming => _stream is Stream.Both or Stream.WindowsOnly;
+        public void WindowsStart() => _stream = Streaming ? Stream.Both : Stream.WindowsOnly;
+        public void WindowsStop() => _stream = Streaming ? Stream.Draining : Stream.Idle;
+        public void StopStream(bool hold = false) => _stream = hold ? Stream.WindowsOnly : Stream.Idle;
+        public void SinkChanged(bool active) => _stream = WindowsStreaming
+            ? (active ? Stream.Both : Stream.WindowsOnly) : (active ? Stream.Draining : Stream.Idle);
+
         public long LastMediaAt = -1000;
         public RoutingState? SwitchAfterSuspend, AwaitMedia;
         public int LastWindowsLabel;
-        public PlaybackGate? Gate;
+        // Exactly one outstanding START phase. Replacing the phase invalidates
+        // all earlier callbacks (gate identity, arbitration ID and peer).
+        private abstract record Pending;
+        private sealed record Classifying(PlaybackGate Value) : Pending;
+        private sealed record Requesting(RoutingState Peer, uint Id) : Pending;
+        private sealed record Sending(RoutingState? Peer) : Pending;
+        private Pending? _pending;
+        public bool StartPending => _pending != null;
+        public bool Starting => _pending is Sending;
+        public PlaybackGate? Gate => (_pending as Classifying)?.Value;
+        public uint Negotiating => (_pending as Requesting)?.Id ?? 0;
+        public RoutingState? StartRoute => _pending switch
+        {
+            Requesting request => request.Peer,
+            Sending start => start.Peer,
+            _ => null
+        };
         public int Query;
-        public uint Negotiating;
-        public RoutingState? StartRoute;
         public PlaybackIntent? PreviousIntent;
-        public bool Starting;
+        public void CancelStart() { _pending = null; Query = 0; PreviousIntent = null; }
+        public PlaybackGate Classify(bool wait)
+        {
+            CancelStart();
+            var gate = new PlaybackGate(wait);
+            _pending = new Classifying(gate);
+            return gate;
+        }
+        public void Negotiate(RoutingState peer, uint id)
+        {
+            CancelStart();
+            _pending = new Requesting(peer, id);
+        }
+        public void BeginStart(RoutingState? peer)
+        {
+            CancelStart();
+            _pending = new Sending(peer);
+        }
         public byte OwnSignal;
         /// <summary>Transaction label of our command waiting for its answer, -1 when none.</summary>
         public int OwnLabel = -1;
