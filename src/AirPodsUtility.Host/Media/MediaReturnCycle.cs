@@ -6,7 +6,7 @@ namespace AirPodsUtility.Host.Ui;
 // not just an address. Old continuations cannot finish a newer operation.
 internal sealed class MediaReturnCycle(ulong address)
 {
-    internal enum Phase { Preparing, Armed, Retiring, Watching, PassiveJoin, Returning, Pausing, Closed }
+    internal enum Phase { Preparing, Armed, Retiring, Watching, Returning, Pausing, Closed }
     internal Phase State { get; private set; } = Phase.Preparing;
     internal ulong Address { get; } = address;
     internal StandbyOutput? Output { get; private set; }
@@ -17,7 +17,8 @@ internal sealed class MediaReturnCycle(ulong address)
     }
     internal bool Preparing => State == Phase.Preparing;
     internal void Prepared() { if (Preparing) Arm(_epoch); }
-    internal Task<string?>? Connection { get; private set; }
+    internal bool Promoted { get; private set; }
+    internal int Epoch => _epoch;
     internal const int TimeoutMs = 6000;
     internal long Deadline { get; private set; }
     private TaskCompletionSource<bool>? _result;
@@ -39,7 +40,7 @@ internal sealed class MediaReturnCycle(ulong address)
     {
         if (!Current(token)) return;
         Deadline = 0;
-        Connection = null;
+        Promoted = false;
         Enter(Phase.Armed);
     }
 
@@ -56,25 +57,17 @@ internal sealed class MediaReturnCycle(ulong address)
         if (State == Phase.Watching) Arm(_epoch);
     }
 
-    internal int Join(Func<Task<string?>> connect)
+    internal bool Promote(long now)
     {
-        if (State != Phase.Watching) return -1;
-        int token = Enter(Phase.PassiveJoin);
-        var task = connect();
-        if (Current(token)) Connection = task;
-        return token;
-    }
-
-    internal void EndJoin(int token)
-    {
-        if (!Current(token) || State != Phase.PassiveJoin) return;
-        Connection = null;
-        Enter(Phase.Watching);
+        if (State != Phase.Returning || Promoted || now >= Deadline || Result.IsCompleted) return false;
+        Promoted = true;
+        Deadline = now + TimeoutMs;
+        return true;
     }
 
     internal int Return(long deadline)
     {
-        if (State is not (Phase.Watching or Phase.PassiveJoin)) return -1;
+        if (State != Phase.Watching) return -1;
         _result = new(TaskCreationOptions.RunContinuationsAsynchronously);
         Deadline = deadline;
         return Enter(Phase.Returning);
@@ -91,7 +84,7 @@ internal sealed class MediaReturnCycle(ulong address)
     internal void Close()
     {
         _result?.TrySetResult(false);
-        Connection = null;
+        Promoted = false;
         Deadline = 0;
         Enter(Phase.Closed);
     }

@@ -186,13 +186,13 @@ public sealed class AapSession : IAsyncDisposable
     internal event Action<AapSession>? LocalTakeover;
     internal ulong ReplacedBy { get; private set; }
 
-    internal ValueTask<bool> SwitchBackAsync(ulong peer, bool arrow = false)
+    internal ValueTask<bool> SwitchBackAsync(ulong peer, CancellationToken ct, bool arrow = false)
     {
         byte[] request = new byte[arrow ? 10 : 9];
         if (arrow) request[9] = 1;
         request[0] = ServicePipes.SwitchBack;
         BinaryPrimitives.WriteUInt64LittleEndian(request.AsSpan(1), peer);
-        return WriteMessageAsync(request, false, _life.Token);
+        return WriteMessageAsync(request, false, ct);
     }
 
     internal async Task ConfigureReturnAsync(bool enabled)
@@ -201,7 +201,7 @@ public sealed class AapSession : IAsyncDisposable
         catch (ObjectDisposedException) { }
     }
 
-    internal event Action<AapSession, long?, Task<bool>?>? RemoteLoss;
+    internal event Action<AapSession, long?, bool>? RemoteLoss;
 
     /// <summary>At most one per inbound packet or command; never raised when nothing changed.</summary>
     public event Action<DeviceChange>? Changed;
@@ -646,9 +646,9 @@ public sealed class AapSession : IAsyncDisposable
                             State.PrimaryEar == EarStatus.InEar && State.SecondaryEar == EarStatus.InEar,
                             _settings.Get(Address).ReconnectOnPlayback);
                         ReplacedBy = loss.Destination;
-                        var paused = _playback?.Interrupt(loss.Interrupted ? Interruption.Handoff : Interruption.LinkLost);
+                        _ = _playback?.Interrupt(loss.Interrupted ? Interruption.Handoff : Interruption.LinkLost);
                         if (loss.Interrupted || loss.RecoveryAfter != null)
-                            RemoteLoss?.Invoke(this, loss.RecoveryAfter, loss.Interrupted ? paused : null);
+                            RemoteLoss?.Invoke(this, loss.RecoveryAfter, loss.Interrupted);
                         Log.Warn("aap", "read: channel ended, 1167 (device not connected)");
                         return SessionEnd.LinkLost;
                     }

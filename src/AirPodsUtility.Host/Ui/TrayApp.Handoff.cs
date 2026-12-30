@@ -82,23 +82,22 @@ internal sealed partial class TrayApp
         await TakeBackAsync(id, resume: true);
     }
 
-    private async Task TakeBackAsync(ulong id, bool resume = false)
+    private async Task TakeBackAsync(ulong id, bool resume = false, long? deadline = null)
     {
-        if (_exiting || Find(id) == null || !_takingBack.Add(id)) return;
+        long until = deadline ?? NewDeadline();
+        if (_exiting || PromoteReturn(id) || _connecting.Contains(id) || Find(id) == null ||
+            Remaining(until) == 0 || !_takingBack.Add(id)) return;
+        using var budget = new CancellationTokenSource(Remaining(until));
+        var ct = budget.Token;
         try
         {
-            if (_connecting.Contains(id))
-            {
-                if (!PassiveJoin(id) || _cycle?.Connection is not { } pending || await pending != null ||
-                    _exiting || _connections.Session?.Address != id) return;
-            }
             if (_connections.Session?.Address != id ||
-                await _connections.Playback.ReadAsync(id, CancellationToken.None) != true)
+                await _connections.Playback.ReadAsync(id, ct) != true)
             {
-                if (await ConnectCoreAsync(id) != null) return;
+                if (await ConnectCoreAsync(id, deadline: until) != null) return;
             }
             if (_exiting || _connections.Session is not { } pair || pair.Address != id) return;
-            if (await Task.Run(() => Native.apu_standby_route(id, 5)) != 1 ||
+            if (await Task.Run(() => Native.apu_standby_route(id, 5), ct).WaitAsync(ct) != 1 ||
                 _connections.Session != pair || pair.WindowsPlaying || !HostSettings.SupportsSeamless(id)) return;
             // Opening a silent render client here can keep the suspended
             // mixer alive. Let the original player create the new START.
@@ -111,14 +110,14 @@ internal sealed partial class TrayApp
             }
             nint resumed = 0;
             long start = Environment.TickCount64;
-            bool Current() => !_exiting && _connections.Session == pair && !pair.CallAudio && !_mic.Capturing;
+            bool Current() => !ct.IsCancellationRequested && !_exiting && _connections.Session == pair && !pair.CallAudio && !_mic.Capturing;
             pair.TakingBack = true;
             try
             {
                 ulong peer = pair.Handoff.Remote;
                 if (!Current() || !pair.DualHost || peer == 0) return;
                 Log.Info("route", $"Switch back requested on local endpoint, arrow={resume}");
-                if (!await pair.SwitchBackAsync(peer, arrow: resume)) return;
+                if (!await pair.SwitchBackAsync(peer, ct, arrow: resume)) return;
                 bool claimed = false;
                 while (Current() && !pair.WindowsPlaying && pair.DualHost && pair.Handoff.Remote == peer &&
                     Environment.TickCount64 - start < 2300)
@@ -128,9 +127,9 @@ internal sealed partial class TrayApp
                     {
                         claimed = true;
                         Log.Info("route", "Switch back: requesting idle ownership");
-                        if (!await pair.WriteAsync(Aap.Setting(6, 1))) return;
+                        if (!await pair.WriteAsync(Aap.Setting(6, 1), ct)) return;
                     }
-                    await Task.Delay(25);
+                    await Task.Delay(25, ct);
                 }
                 if (!Current() || !pair.WindowsPlaying &&
                     (!pair.OwnsAudio || pair.Handoff.RemotePlaying || pair.Handoff.Remote != peer)) return;
@@ -147,7 +146,7 @@ internal sealed partial class TrayApp
                     // START completes, even when Toggle leaves playback paused.
                     while (Current() && pair.OwnsAudio && !pair.WindowsPlaying && !pair.Handoff.RemotePlaying &&
                         Environment.TickCount64 - start < 1500)
-                        await Task.Delay(25);
+                        await Task.Delay(25, ct);
                 }
                 else
                 {
@@ -161,12 +160,12 @@ internal sealed partial class TrayApp
                             pair.DualHost && pair.Handoff.Remote == peer && pair.OwnsAudio)
                         {
                             checkedStream = true;
-                            int intent = await Task.Run(() => Native.apu_audio_intent(id));
+                            int intent = await Task.Run(() => Native.apu_audio_intent(id), ct).WaitAsync(ct);
                             Log.Info("route", $"Switch back waiting for source, intent={intent}");
                             if (intent == 3 && Current() && !pair.WindowsPlaying && !pair.Handoff.RemotePlaying &&
-                                pair.OwnsAudio && pair.Handoff.Remote == peer) await pair.SwitchBackAsync(peer);
+                                pair.OwnsAudio && pair.Handoff.Remote == peer) await pair.SwitchBackAsync(peer, ct);
                         }
-                        await Task.Delay(30);
+                        await Task.Delay(30, ct);
                     }
                 }
                 // Toggle can reclaim idle ownership without starting media.
@@ -187,6 +186,7 @@ internal sealed partial class TrayApp
                 }
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
         catch (Exception ex) { Log.Warn("route", $"Switch back: {ex.Message}"); }
         finally { _takingBack.Remove(id); }
     }

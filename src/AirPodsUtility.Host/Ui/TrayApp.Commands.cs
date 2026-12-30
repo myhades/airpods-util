@@ -12,7 +12,9 @@ namespace AirPodsUtility.Host.Ui;
 // Commands from the main page.
 internal sealed partial class TrayApp
 {
-    private static readonly TimeSpan LinkWait = TimeSpan.FromSeconds(16);
+    private static long NewDeadline() => Environment.TickCount64 + MediaReturnCycle.TimeoutMs;
+    private static int Remaining(long deadline) =>
+        (int)Math.Clamp(deadline - Environment.TickCount64, 0, MediaReturnCycle.TimeoutMs);
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan HandsFreeDropTimeout = TimeSpan.FromSeconds(5);
 
@@ -202,14 +204,21 @@ internal sealed partial class TrayApp
     }
 
     // The toast id of the failure, or null (connected, cancelled or already connecting).
-    private async Task<string?> ConnectCoreAsync(ulong address, (AapSession Pair, long Stamp)? silent = null, bool mediaReturn = false)
+    private async Task<string?> ConnectCoreAsync(ulong address, (AapSession Pair, long Stamp)? silent = null, bool mediaReturn = false,
+        long? deadline = null)
     {
+        long until = deadline ?? NewDeadline();
+        if (!mediaReturn && PromoteReturn(address)) return null;
+        if (Remaining(until) == 0) return "connectFailed";
         if (!mediaReturn) CancelMediaReturn();
         if (!_connecting.Add(address))
         {
             Log.Info("ui", $"connect {Mac.Format(address)}: already connecting");
             return null;
         }
+        using var cancel = new CancellationTokenSource(Remaining(until));
+        _connectCancels[address] = cancel;
+        var ct = cancel.Token;
         _cancelled.Remove(address);
         SyncConnecting();
         SendDevices();
@@ -218,45 +227,37 @@ internal sealed partial class TrayApp
         bool cancelled;
         try
         {
-            if (silent is { } stale && !await WaitForStaleLinkAsync(stale.Pair, stale.Stamp)) return null;
+            if (silent is { } stale && !await WaitForStaleLinkAsync(stale.Pair, stale.Stamp, ct)) return null;
             // Right after a Disconnect, Windows may still be dropping the link; joining that link would end
             // disconnected, so wait for the disconnect to finish first.
             Task pending = _connections.DisconnectFinished(address);
             if (!pending.IsCompleted)
             {
                 Log.Info("ui", $"connect {Mac.Format(address)}: waiting for the disconnect still under way");
-                try
-                {
-                    await pending.WaitAsync(TimeSpan.FromSeconds(8));
-                }
-                catch (TimeoutException)
-                {
-                    Log.Info("ui", $"connect {Mac.Format(address)}: the disconnect did not end within 8 s; connecting anyway");
-                }
+                await pending.WaitAsync(ct);
             }
             if (_exiting || _cancelled.Contains(address)) return null;
             if (!mediaReturn && _offerByAddress.TryGetValue(address, out NearbyOffer? offer) && offer.State is OfferState.Offer or OfferState.Failed)
             {
                 Log.Info("ui", $"connect {Mac.Format(address)}: through the nearby offer ({offer.State})");
-                using var cancel = new CancellationTokenSource(LinkWait);
-                _connectCancels[address] = cancel;
-                try
-                {
-                    if (!await _nearby.ConnectAsync(address, cancel.Token)) failure = "connectFailed";
-                }
-                finally { _connectCancels.Remove(address); }
+                if (!await _nearby.ConnectAsync(address, ct).WaitAsync(ct)) failure = "connectFailed";
             }
             else if (Find(address) is not { LinkUp: true } && Native.GetInterfaces(Native.RadioInterface).Count == 0)
             {
                 failure = "bluetoothOff";
             }
-            else if (!await ConnectAudioAsync(address, mediaReturn))
+            else if (!await ConnectAudioAsync(address, mediaReturn, ct))
             {
                 failure = "connectFailed";
             }
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            failure = "connectFailed";
+        }
         finally
         {
+            _connectCancels.Remove(address);
             _connecting.Remove(address);
             UpdateStandby(_connections.ShownSession);
             cancelled = _cancelled.Remove(address);
@@ -270,12 +271,10 @@ internal sealed partial class TrayApp
     }
 
     // A live ACL can outlast the playback endpoint. Confirm both, then attach control.
-    private async Task<bool> ConnectAudioAsync(ulong address, bool once = false)
+    private async Task<bool> ConnectAudioAsync(ulong address, bool once, CancellationToken ct)
     {
-        using var cancel = new CancellationTokenSource(once ? TimeSpan.FromSeconds(26) : LinkWait);
         var link = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var attached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _connectCancels[address] = cancel;
         lock (_linkLock)
         {
             _linkWaits[address] = link;
@@ -284,27 +283,16 @@ internal sealed partial class TrayApp
         try
         {
             bool linked = _connections.IsLinkUp(address);
-            if (!await _connections.Playback.EnsureAsync(address, linked, cancel.Token, once: once))
-            {
-                // A page timeout ends within the normal budget. If the ACL is
-                // already up, let profile discovery finish without paging again.
-                if (!once || !_connections.IsLinkUp(address)) return false;
-                if (PassiveJoin(address))
-                {
-                    if (!await WaitForPassiveRenderAsync(address, cancel.Token)) return false;
-                }
-                else if (!await _connections.Playback.WaitAsync(address, true, TimeSpan.FromSeconds(15), cancel.Token))
-                    return false;
-            }
-            await RestoreOutputAsync(address);
-            if (!_connections.IsLinkUp(address)) await link.Task.WaitAsync(cancel.Token);
-            cancel.Token.ThrowIfCancellationRequested();
+            if (!await _connections.Playback.EnsureAsync(address, linked, ct, once: once)) return false;
+            await RestoreOutputAsync(address).WaitAsync(ct);
+            if (!_connections.IsLinkUp(address)) await link.Task.WaitAsync(ct);
+            ct.ThrowIfCancellationRequested();
             // Off the UI thread: the attach waits up to 10 s for the service's answer.
             if (_connections.Session?.Address != address &&
-                !await Task.Run(() => _connections.ConnectAsync(address), cancel.Token).WaitAsync(cancel.Token))
-                await attached.Task.WaitAsync(cancel.Token);
+                !await Task.Run(() => _connections.ConnectAsync(address), ct).WaitAsync(ct))
+                await attached.Task.WaitAsync(ct);
             return _connections.IsLinkUp(address) && _connections.ShownSession?.Address == address &&
-                await _connections.Playback.ReadAsync(address, cancel.Token) == true;
+                await _connections.Playback.ReadAsync(address, ct) == true;
         }
         catch (OperationCanceledException)
         {
@@ -313,7 +301,6 @@ internal sealed partial class TrayApp
         }
         finally
         {
-            _connectCancels.Remove(address);
             lock (_linkLock)
             {
                 _linkWaits.Remove(address);
@@ -324,11 +311,9 @@ internal sealed partial class TrayApp
 
     // A Mac can already be playing while Windows still holds the old ACL. Two missed
     // replies are not a disconnect. Wait for the real link loss or abandon on late traffic.
-    private async Task<bool> WaitForStaleLinkAsync(AapSession pair, long stamp)
+    private async Task<bool> WaitForStaleLinkAsync(AapSession pair, long stamp, CancellationToken ct)
     {
         ulong address = pair.Address;
-        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(22));
-        _connectCancels[address] = cancel;
         var down = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         void OnLink(ulong id, bool up)
         {
@@ -338,15 +323,13 @@ internal sealed partial class TrayApp
         try
         {
             if (!_connections.IsLinkUp(address)) down.TrySetResult();
-            if (!await pair.WaitForLossAsync(stamp, down.Task, cancel.Token)) return false;
-            return !_exiting && !cancel.IsCancellationRequested && !_connections.IsLinkUp(address)
+            if (!await pair.WaitForLossAsync(stamp, down.Task, ct)) return false;
+            return !_exiting && !ct.IsCancellationRequested && !_connections.IsLinkUp(address)
                 && (_connections.Session == null || _connections.Session == pair);
         }
-        catch (OperationCanceledException) { return false; }
         finally
         {
             _connections.LinkChanged -= OnLink;
-            _connectCancels.Remove(address);
         }
     }
 

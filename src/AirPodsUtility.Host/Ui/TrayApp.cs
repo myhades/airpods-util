@@ -292,7 +292,7 @@ internal sealed partial class TrayApp : ApplicationContext
             _ui.Post(_ =>
             {
                 if (_settings.Get(address).ReconnectOnPlayback) return;
-                if ((Returning(address) || PassiveJoin(address)) &&
+                if (Returning(address) &&
                     _connectCancels.TryGetValue(address, out var pending)) pending.Cancel();
                 if (Standby?.Address != address) return;
                 CancelMediaReturn();

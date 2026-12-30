@@ -66,15 +66,6 @@ internal static unsafe class HandsFree
         }
     }
 
-    // A failed query is not evidence that the audio filter is A2DP-only.
-    internal static bool ConfirmDisabled(ulong address)
-    {
-        if (!Native.TryFindPairedDevice(address, out nint radio, out Native.BluetoothDeviceInfo device))
-            return false;
-        try { return TryIsEnabled(radio, device, out bool enabled, out _) && !enabled; }
-        finally { Native.CloseHandle(radio); }
-    }
-
     private static bool TryIsEnabled(nint radio, in Native.BluetoothDeviceInfo device, out bool enabled, out uint result)
     {
         enabled = false;

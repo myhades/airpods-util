@@ -32,31 +32,32 @@ internal static class GuardChecks
         int retire = cycle.Retire();
         if (!cycle.BeginWatch()) throw new Exception("Lost during retirement");
         cycle.Arm(retire);
-        int join = cycle.Join(() => Task.FromResult<string?>(null));
-        if (!cycle.Current(join) || cycle.Connection == null) throw new Exception("Passive join");
+        if (cycle.Promote(0) || cycle.State != MediaReturnCycle.Phase.Watching)
+            throw new Exception("Idle watch must not dial");
         int play = cycle.Return(MediaReturnCycle.TimeoutMs);
-        cycle.EndJoin(join);
         cycle.EndWatch();
         if (!cycle.Current(play) || cycle.BeginWatch() || cycle.Deadline != 6000 || cycle.Return(9000) >= 0)
             throw new Exception("Overlapping playback extended deadline");
-        if (cycle.Restored(6000)) throw new Exception("Restore at deadline");
+        if (cycle.Promote(6000) || cycle.Restored(6000)) throw new Exception("Restore at deadline");
         cycle.Pause(play);
         if (cycle.Restored(6001) || !cycle.Result.IsCompletedSuccessfully || cycle.Result.Result)
             throw new Exception("Reconnected after pause won");
         if (cycle.Deadline != 0 || cycle.State != MediaReturnCycle.Phase.Pausing) throw new Exception("Pause");
         cycle.Arm(play);
-        if (cycle.Connection != null || !cycle.BeginWatch()) throw new Exception("Stale connection");
+        if (cycle.Promoted || !cycle.BeginWatch()) throw new Exception("Stale connection");
         int next = cycle.Return(9600);
         cycle.Arm(play);
         if (!cycle.Current(next)) throw new Exception("Stale completion");
-        if (!cycle.Restored(9599)) throw new Exception("Restore before deadline");
+        if (!cycle.Promote(9400) || cycle.Deadline != 15400 || cycle.Promote(9500) ||
+            cycle.Deadline != 15400 || !cycle.Current(next)) throw new Exception("Manual promotion budget");
+        if (!cycle.Restored(15399)) throw new Exception("Restore before deadline");
         cycle.Pause(next);
         if (!cycle.Result.Result || cycle.State == MediaReturnCycle.Phase.Pausing)
             throw new Exception("Late timeout overrode successful return");
         cycle.Close();
         cycle.Arm(next);
         if (cycle.BeginWatch() || cycle.State != MediaReturnCycle.Phase.Closed) throw new Exception("Reopened");
-        Console.WriteLine("Passed claim, yield, stale retirement, passive promotion, deadline and cancellation");
+        Console.WriteLine("Passed claim, yield, stale retirement, manual promotion, deadline and cancellation");
     }
 
     internal static async Task RunAsync(CancellationToken ct)

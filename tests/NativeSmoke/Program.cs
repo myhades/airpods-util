@@ -44,8 +44,19 @@ static async Task TestPlaybackAsync(CancellationToken ct)
     foreach (int intent in new[] { 0, 3, 3, 0, 0, 1, 1, 2, 2, 4, 3 })
         if (gate.Accept(intent)) throw new InvalidOperationException("Standby without a new media edge");
     if (!gate.Confirming || !gate.Accept(3) || gate.Confirming) throw new InvalidOperationException("Lost media after notification");
-    if (await render.EnsureAsync(address, false, ct, coldMs: 15, once: true) || requests != 1)
-        throw new InvalidOperationException("Media return must request audio just once");
+    using (var budget = CancellationTokenSource.CreateLinkedTokenSource(ct))
+    {
+        budget.CancelAfter(2000);
+        var returning = render.EnsureAsync(address, false, budget.Token, warmMs: 15, coldMs: 15, once: true);
+        await WaitForRequest();
+        budget.CancelAfter(3000);
+        await Task.Delay(50, ct);
+        if (returning.IsCompleted || requests != 1) throw new InvalidOperationException("Reissued playback request");
+        active = true;
+        render.Notify();
+        if (!await returning || requests != 1) throw new InvalidOperationException("Lost promoted request");
+        active = false;
+    }
     requests = 0;
     var warm = render.EnsureAsync(address, true, ct);
     await WaitForRequest();
@@ -67,22 +78,6 @@ static async Task TestPlaybackAsync(CancellationToken ct)
     active = true;
     render.Notify();
     if (!await passive || requests != 1) throw new InvalidOperationException("Missed external reconnect");
-    active = false;
-    requests = 0;
-    int released = 0;
-    bool sameLink = true;
-    var stalled = new PlaybackEndpoints(_ => active, _ => { requests++; active = true; return 0; });
-    int Release(ulong id) { if (id != address) throw new InvalidOperationException(); released++; return 0; }
-    active = null;
-    if (await stalled.RepairUnpluggedAsync(address, () => true, Release, ct, 1) || released != 0)
-        throw new InvalidOperationException("Indeterminate renderer was cycled");
-    active = false;
-    if (await stalled.RepairUnpluggedAsync(address, () => sameLink, id => { sameLink = false; return Release(id); }, ct, 1)
-        || requests != 0 || released != 1) throw new InvalidOperationException("Re-paged lost link");
-    if (!await stalled.RepairUnpluggedAsync(address, () => true, Release, ct, 1) || requests != 1 || released != 2)
-        throw new InvalidOperationException("Passive renderer recovery failed");
-    if (await stalled.RepairUnpluggedAsync(address, () => true, Release, ct, 1) || requests != 1 || released != 2)
-        throw new InvalidOperationException("Live endpoint was cycled");
     active = false;
     requests = 0;
     var retry = new PlaybackEndpoints(_ => active, _ =>

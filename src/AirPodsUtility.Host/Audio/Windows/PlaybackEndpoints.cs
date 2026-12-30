@@ -48,44 +48,33 @@ internal sealed class PlaybackEndpoints
         }
     }
 
-    // A delayed AVDTP open can leave Windows reporting an unplugged
-    // renderer indefinitely. Only cycle the audio filter on the same live
-    // link. Recheck after the blocking call and before issuing a reconnect.
-    internal async Task<bool> RepairUnpluggedAsync(ulong address, Func<bool> current,
-        Func<ulong, int> release, CancellationToken ct, int settleMs = 700)
-    {
-        if (!current() || await ReadAsync(address, ct) != false || !current()) return false;
-        int hr = await Task.Run(() => release(address), ct).WaitAsync(ct);
-        Log.Info("playback", $"Passive link: release stale audio filter, hr=0x{hr:X8}");
-        if (hr < 0 || !current()) return false;
-        await Task.Delay(settleMs, ct);
-        if (!current()) return false;
-        bool? active = await ReadAsync(address, ct);
-        if (active != false || !current()) return active == true;
-        hr = await Task.Run(() => _request(address), ct).WaitAsync(ct);
-        Log.Info("playback", $"Passive link: restore audio filter, hr=0x{hr:X8}");
-        return await WaitAsync(address, true, TimeSpan.FromSeconds(5), ct);
-    }
-
     // A new playback edge after a handoff allows one request. ACL and AAP can both be live
     // while the render endpoint is unplugged, including after a local Disconnect.
     internal async Task<bool> EnsureAsync(ulong address, bool linked, CancellationToken ct,
         int warmMs = 2000, int coldMs = 6000, int retryMs = 7000, bool once = false)
     {
         long start = Environment.TickCount64;
-        for (int attempt = 1; attempt <= (once ? 1 : 2); attempt++)
+        for (int attempt = 1; attempt <= 2; attempt++)
         {
             if (await ReadAsync(address, ct).ConfigureAwait(false) == true) return true;
             int hr = await Task.Run(() => _request(address), ct).WaitAsync(ct).ConfigureAwait(false);
             Log.Info("playback", $"{Mac.Format(address)}: audio request {attempt}, linkUp={linked}, hr=0x{hr:X8}");
+            // A single standby request follows the caller's renewable deadline.
+            if (once && ct.CanBeCanceled)
+            {
+                while (!await WaitAsync(address, true, TimeSpan.FromMilliseconds(warmMs), ct).ConfigureAwait(false))
+                    ct.ThrowIfCancellationRequested();
+                return true;
+            }
             int ms = attempt == 2 ? retryMs : linked ? warmMs : coldMs;
             if (await WaitAsync(address, true, TimeSpan.FromMilliseconds(ms), ct).ConfigureAwait(false))
             {
                 Log.Info("playback", $"{Mac.Format(address)}: render active after {Environment.TickCount64 - start} ms");
                 return true;
             }
+            if (once) return false;
         }
-        Log.Warn("playback", $"{Mac.Format(address)}: render not active after {(once ? 1 : 2)} request(s)");
+        Log.Warn("playback", $"{Mac.Format(address)}: render not active after 2 requests");
         return false;
     }
 }

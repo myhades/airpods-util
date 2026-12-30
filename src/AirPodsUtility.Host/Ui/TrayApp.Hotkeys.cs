@@ -190,19 +190,16 @@ internal sealed partial class TrayApp
 
     private async Task ConnectionAsync(ulong address, List<string> group)
     {
+        long deadline = NewDeadline();
         if (Find(address) == null) return;
         bool attached = _connections.ShownSession?.Address == address;
         bool connected = attached && _connectedAddress == address;
         bool pending = _connecting.Contains(address) ||
             _offerByAddress.TryGetValue(address, out var offer) && offer.State == OfferState.Connecting;
         bool toggle = Hotkeys.IsToggle(group);
-        // Toggle during profile discovery means "finish connecting".
-        if (pending && toggle)
-        {
-            if (PassiveJoin(address)) await TakeBackAsync(address);
-            return;
-        }
         bool connect = toggle ? !connected : group[0].EndsWith(".on", StringComparison.Ordinal);
+        if ((toggle || connect) && PromoteReturn(address)) return;
+        if (pending && toggle) return;
         if (!pending && attached && (toggle || connect) &&
             _connections.Session is { State.Status: SessionStatus.Ready, State.BudRoleSeen: true } pair &&
             pair.Address == address)
@@ -217,23 +214,28 @@ internal sealed partial class TrayApp
             Log.Info("ui", $"connection probe: replied={live}");
             if (!live && pair.LastInboundMs == last)
             {
-                await ConnectCoreAsync(address, (pair, last));
+                await ConnectCoreAsync(address, (pair, last), deadline: deadline);
                 return;
             }
             if (_connections.Session != pair) return;
         }
         if (toggle && attached && !pending)
         {
-            if (await _connections.Playback.ReadAsync(address, CancellationToken.None) != true ||
+            using var budget = new CancellationTokenSource(Remaining(deadline));
+            bool? ready;
+            try { ready = await _connections.Playback.ReadAsync(address, budget.Token); }
+            catch (OperationCanceledException) { return; }
+            if (Remaining(deadline) == 0) return;
+            if (ready != true ||
                 !connected || _connections.Session is { Handoff.Remote: > 0 } remote &&
                 (remote.Handoff.RemotePlaying || !remote.OwnsAudio) ||
                 Native.apu_standby_route(address, 0) != 1)
             {
-                await TakeBackAsync(address);
+                await TakeBackAsync(address, deadline: deadline);
                 return;
             }
         }
-        if (connect && !connected && !pending) await ConnectCoreAsync(address);
+        if (connect && !connected && !pending) await ConnectCoreAsync(address, deadline: deadline);
         else if (!connect && pending) Cancel(address);
         else if (!connect && attached) Disconnect(address, reconnect: false);
     }
