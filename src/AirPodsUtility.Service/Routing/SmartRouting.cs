@@ -8,12 +8,26 @@ internal static class SmartRouting
 {
     internal static ulong OtherHost(ReadOnlySpan<byte> report, ulong local)
     {
-        if (local == 0 || report.Length != 25 || !report.StartsWith("\x04\0\x04\0\x2E\0"u8) ||
-            report[8] != 2 || report[15] != 2 || report[23] != 2) return 0;
-        ulong first = BinaryPrimitives.ReadUInt64BigEndian(report[9..]) >> 16;
-        ulong second = BinaryPrimitives.ReadUInt64BigEndian(report[17..]) >> 16;
-        ulong peer = first == local ? second : second == local ? first : 0;
-        return peer == local || peer == 0xFFFFFFFFFFFF ? 0 : peer;
+        // A 9B47 TiPi table can retain the host that just yielded its slot. Only
+        // route between two established hosts; never target a departing or pending peer.
+        if (local == 0 || report.Length < 9 || !report.StartsWith("\x04\0\x04\0\x2E\0"u8) ||
+            report[8] is not (2 or 3) || report.Length != 9 + report[8] * 8) return 0;
+        bool here = false;
+        ulong peer = 0;
+        for (int i = 9; i < report.Length; i += 8)
+        {
+            ulong address = BinaryPrimitives.ReadUInt64BigEndian(report[i..]) >> 16;
+            if (address is 0 or 0xFFFFFFFFFFFF) return 0;
+            for (int j = 9; j < i; j += 8)
+                if (report[j..(j + 6)].SequenceEqual(report[i..(i + 6)])) return 0;
+            byte state = report[i + 6];
+            if (state == 0) continue;
+            if (state != 2) return 0;
+            if (address == local) here = true;
+            else if (peer == 0) peer = address;
+            else return 0;
+        }
+        return here ? peer : 0;
     }
 
     private static string Address(ulong address) =>

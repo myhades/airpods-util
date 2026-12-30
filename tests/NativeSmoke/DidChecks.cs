@@ -13,6 +13,24 @@ internal static class DidChecks
             if (SmartRouting.OtherHost(report.AsSpan(0, i), pc) != 0) throw new InvalidOperationException("Short host list");
         report[15] = 1;
         if (SmartRouting.OtherHost(report, pc) != 0) throw new InvalidOperationException("Pending host");
+        // Anonymized Pro 3 reports during an iPhone / Mac / Windows slot change.
+        const ulong phone = 0x212223242526;
+        byte[] table = Convert.FromHexString("040004002E00010203212223242526021311223344556600050102030405060100");
+        if (SmartRouting.OtherHost(table, pc) != 0) throw new InvalidOperationException("Windows joining");
+        table[31] = 2;
+        if (SmartRouting.OtherHost(table, pc) != phone || SmartRouting.OtherHost(table, phone) != pc ||
+            SmartRouting.OtherHost(table, mac) != 0) throw new InvalidOperationException("Inactive third host");
+        for (int i = 0; i < table.Length; ++i)
+            if (SmartRouting.OtherHost(table.AsSpan(0, i), pc) != 0) throw new InvalidOperationException("Short table");
+        table[23] = 2;
+        if (SmartRouting.OtherHost(table, pc) != 0) throw new InvalidOperationException("Ambiguous hosts");
+        table[15] = 0;
+        if (SmartRouting.OtherHost(table, pc) != mac) throw new InvalidOperationException("New peer");
+        table[31] = 0;
+        if (SmartRouting.OtherHost(table, pc) != 0) throw new InvalidOperationException("Windows evicted");
+        table[31] = 2;
+        table.AsSpan(17, 6).CopyTo(table.AsSpan(9));
+        if (SmartRouting.OtherHost(table, pc) != 0) throw new InvalidOperationException("Duplicate host");
         byte[] swap = SmartRouting.TakeOver(mac);
         if (swap.Length != 112 || !swap.AsSpan().StartsWith(Convert.FromHexString("040004001000665544332211620001E5")) ||
             !swap.AsSpan().EndsWith(Convert.FromHexString("4B72656D6F746573636F7265A5")))
