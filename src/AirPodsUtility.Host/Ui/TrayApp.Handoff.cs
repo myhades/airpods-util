@@ -22,18 +22,26 @@ internal sealed partial class TrayApp
         await PlaybackGuard.FinishTransportAsync(player, 0);
     }
 
+    private void OnLocalTakeover(AapSession pair) => _ui.Post(_ =>
+    {
+        if (_session == pair && _connectedAddress == pair.Address && pair.WindowsPlaying && !Returning(pair.Address))
+            ShowStatus(pair, "connected", Text("status.connected"));
+    }, null);
+
     private void OnMoved(AapSession pair, ulong peer) => _ui.Post(_ =>
     {
         if (_session == pair && pair.Handoff.Remote == peer)
             ShowMoved(pair, peer);
     }, null);
 
+    private string DisconnectedText => _locale.Code == "zh-CN" ? "已断开连接" : "Disconnected";
+
     private void ShowDeparture(AapSession? pair)
     {
         if (pair is null) return;
         if (pair.ReplacedBy != 0 && Environment.TickCount64 - _manualDisconnectAt > 3000)
             ShowMoved(pair, pair.ReplacedBy);
-        else ShowStatus(pair, "disconnected", _locale.Code == "zh-CN" ? "已断开连接" : "Disconnected");
+        else ShowStatus(pair, "disconnected", DisconnectedText);
     }
 
     private void ShowMoved(AapSession pair, ulong peer) => ShowStatus(pair, "moved", PeerLabel(peer, playing: false));
@@ -160,7 +168,9 @@ internal sealed partial class TrayApp
                         await Task.Delay(30);
                     }
                 }
-                if (Current() && pair.WindowsPlaying)
+                // Toggle can reclaim idle ownership without starting media.
+                if (Current() && (pair.WindowsPlaying || pair.OwnsAudio && !pair.Handoff.RemotePlaying &&
+                    pair.Handoff.Remote == peer) && pair.Handoff.ConsumeReturn())
                     ShowStatus(pair, "connected", Text("status.connected"));
             }
             finally

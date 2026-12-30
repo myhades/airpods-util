@@ -557,7 +557,8 @@ int32_t __stdcall apu_standby_prime(uint64_t address, void* stop)
         fill();
         winrt::check_hresult(audio->Start());
         HANDLE events[]{stop, ready.get()};
-        auto const end = GetTickCount64() + 5000;
+        // Safety ceiling only. The caller cancels at the original media deadline.
+        auto const end = GetTickCount64() + 6000;
         while (GetTickCount64() < end &&
                WaitForMultipleObjects(2, events, FALSE, 500) == WAIT_OBJECT_0 + 1) fill();
         audio->Stop();

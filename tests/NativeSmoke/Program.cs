@@ -21,11 +21,6 @@ static async Task TestPlaybackAsync(CancellationToken ct)
         while (Volatile.Read(ref requests) == 0) await Task.Delay(1, ct);
     }
 
-    if (StandbyOutput.HoldRemaining(5000, 5000) != 5000 ||
-        StandbyOutput.HoldRemaining(5000, 9999) != 1 ||
-        StandbyOutput.HoldRemaining(5000, 10000) != 0 ||
-        StandbyOutput.HoldRemaining(5000, 25000) != 0)
-        throw new InvalidOperationException("Standby exceeded the media deadline");
     var frame = StandbyOutput.StartFrameOf(10);
     await Task.Delay(20, ct);
     if (unchecked(StandbyOutput.StartFrameOf(10) - frame) < 1)

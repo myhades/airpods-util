@@ -38,6 +38,7 @@ internal static class DidChecks
         handoff.Observe(report, false, true, 0);
         var peerAudio = Convert.FromHexString("040004000E0066554433221102");
         if (handoff.Observe(peerAudio, false, true, 10) != 0) throw new InvalidOperationException("Initial peer");
+        if (!handoff.ConsumeReturn() || handoff.ConsumeReturn()) throw new Exception("Duplicate Connected on playback");
         handoff.Observe(Convert.FromHexString("040004000E0006050403020102"), true, true, 20);
         handoff.Observe(Convert.FromHexString("040004000E0000000000000000"), false, true, 30);
         if (handoff.Observe(peerAudio, false, true, 40) != mac || handoff.Remote != mac ||
@@ -46,6 +47,7 @@ internal static class DidChecks
         handoff.Observe(Convert.FromHexString("040004000E0000000000000000"), false, true, 51);
         if (handoff.RemotePlaying || handoff.Remote != mac)
             throw new InvalidOperationException("Idle display and switch-back target differ");
+        if (!handoff.ConsumeReturn() || handoff.ConsumeReturn()) throw new Exception("Idle Toggle must notify once");
         handoff.Observe(Convert.FromHexString("040004000E0006050403020102"), true, true, 52);
         if (handoff.RemotePlaying || handoff.Remote != 0 ||
             handoff.Observe(peerAudio, false, true, 53) != mac || !handoff.RemotePlaying)

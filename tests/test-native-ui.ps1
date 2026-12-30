@@ -238,6 +238,8 @@ foreach ($mode in @("main","notification","playback")) {
                 Save-View "hud-low"
                 Send-Frame @{type="status";kind="disconnected";name="AirPods Pro";detail="Disconnected";theme="dark";battery=$battery}
                 Save-View "hud-disconnected"
+                Send-Frame @{type="status";kind="connecting";name="AirPods Pro";detail="Connecting…";theme="dark";battery=$battery}
+                Save-View "hud-connecting"
                 Send-Frame @{type="testGlass"}
                 Assert-Reply "glass"
             }

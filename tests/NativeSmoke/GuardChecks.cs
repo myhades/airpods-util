@@ -34,18 +34,25 @@ internal static class GuardChecks
         cycle.Arm(retire);
         int join = cycle.Join(() => Task.FromResult<string?>(null));
         if (!cycle.Current(join) || cycle.Connection == null) throw new Exception("Passive join");
-        int play = cycle.Return(4700);
+        int play = cycle.Return(MediaReturnCycle.TimeoutMs);
         cycle.EndJoin(join);
         cycle.EndWatch();
-        if (!cycle.Current(play) || cycle.BeginWatch() || cycle.Deadline != 4700 || cycle.Return(9000) >= 0)
+        if (!cycle.Current(play) || cycle.BeginWatch() || cycle.Deadline != 6000 || cycle.Return(9000) >= 0)
             throw new Exception("Overlapping playback extended deadline");
+        if (cycle.Restored(6000)) throw new Exception("Restore at deadline");
         cycle.Pause(play);
+        if (cycle.Restored(6001) || !cycle.Result.IsCompletedSuccessfully || cycle.Result.Result)
+            throw new Exception("Reconnected after pause won");
         if (cycle.Deadline != 0 || cycle.State != MediaReturnCycle.Phase.Pausing) throw new Exception("Pause");
         cycle.Arm(play);
         if (cycle.Connection != null || !cycle.BeginWatch()) throw new Exception("Stale connection");
         int next = cycle.Return(9600);
         cycle.Arm(play);
         if (!cycle.Current(next)) throw new Exception("Stale completion");
+        if (!cycle.Restored(9599)) throw new Exception("Restore before deadline");
+        cycle.Pause(next);
+        if (!cycle.Result.Result || cycle.State == MediaReturnCycle.Phase.Pausing)
+            throw new Exception("Late timeout overrode successful return");
         cycle.Close();
         cycle.Arm(next);
         if (cycle.BeginWatch() || cycle.State != MediaReturnCycle.Phase.Closed) throw new Exception("Reopened");

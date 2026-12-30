@@ -183,6 +183,7 @@ public sealed class AapSession : IAsyncDisposable
     private readonly bool _seamless;
     internal readonly Handoff Handoff = new();
     internal event Action<AapSession, ulong>? Moved;
+    internal event Action<AapSession>? LocalTakeover;
     internal ulong ReplacedBy { get; private set; }
 
     internal ValueTask<bool> SwitchBackAsync(ulong peer, bool arrow = false)
@@ -668,7 +669,12 @@ public sealed class AapSession : IAsyncDisposable
                 {
                     bool started = !WindowsPlaying && _readBuffer[1] == 1;
                     WindowsPlaying = _readBuffer[1] == 1;
-                    if (started) _ = _playback?.Refresh();
+                    if (started)
+                    {
+                        _ = _playback?.Refresh();
+                        if (Handoff.ConsumeReturn() && DualHost && !PrimingPlayback)
+                            LocalTakeover?.Invoke(this);
+                    }
                     _ = ReportPresenceAsync();
                     continue;
                 }

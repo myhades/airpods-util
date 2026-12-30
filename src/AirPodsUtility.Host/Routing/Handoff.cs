@@ -11,6 +11,10 @@ internal sealed class Handoff
     private long _until;
     private bool _wasLocal;
     private long _remote;
+    // The local source report and explicit ownership confirmation may
+    // arrive in either order. Announce only the first one per handoff.
+    private int _returnPending;
+    internal bool ConsumeReturn() => Interlocked.Exchange(ref _returnPending, 0) != 0;
     public bool RemotePlaying => _active && Remote != 0;
     private volatile bool _active;
     public ulong Remote => (ulong)Volatile.Read(ref _remote);
@@ -39,6 +43,7 @@ internal sealed class Handoff
         if (!_wasLocal || peer == 0 || peer == _local || (peer != _first && peer != _second)) return false;
         _wasLocal = false;
         _active = false;
+        Volatile.Write(ref _returnPending, 1);
         Volatile.Write(ref _remote, (long)peer);
         return true;
     }
@@ -54,6 +59,8 @@ internal sealed class Handoff
             if (state == 0) return 0;
             ulong source = BinaryPrimitives.ReadUInt64LittleEndian(packet[4..]) >> 16;
             if (local && state == 2) _local = source;
+            if (!local && state == 2 && source != 0) Volatile.Write(ref _returnPending, 1);
+            else if (state != 2) Volatile.Write(ref _returnPending, 0);
             bool moved = _wasLocal && !local && state == 2 && dual;
             _wasLocal = local;
             Volatile.Write(ref _remote, !local && state == 2 ? (long)source : 0);
@@ -103,6 +110,7 @@ internal sealed class Handoff
         else if (table.Count < 2)
         {
             _first = _second = 0;
+            Volatile.Write(ref _returnPending, 0);
             _wasLocal &= local;
             Volatile.Write(ref _remote, 0);
         }

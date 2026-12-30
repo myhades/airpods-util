@@ -18,7 +18,14 @@ internal sealed class MediaReturnCycle(ulong address)
     internal bool Preparing => State == Phase.Preparing;
     internal void Prepared() { if (Preparing) Arm(_epoch); }
     internal Task<string?>? Connection { get; private set; }
+    internal const int TimeoutMs = 6000;
     internal long Deadline { get; private set; }
+    private TaskCompletionSource<bool>? _result;
+    internal Task<bool> Result => _result?.Task ?? Task.FromResult(false);
+    internal bool Restored(long now)
+    {
+        return State == Phase.Returning && now < Deadline && _result?.TrySetResult(true) == true;
+    }
     private int _epoch;
     internal bool Current(int token) => token == _epoch && State != Phase.Closed;
 
@@ -68,6 +75,7 @@ internal sealed class MediaReturnCycle(ulong address)
     internal int Return(long deadline)
     {
         if (State is not (Phase.Watching or Phase.PassiveJoin)) return -1;
+        _result = new(TaskCreationOptions.RunContinuationsAsynchronously);
         Deadline = deadline;
         return Enter(Phase.Returning);
     }
@@ -75,12 +83,14 @@ internal sealed class MediaReturnCycle(ulong address)
     internal void Pause(int token)
     {
         if (!Current(token) || State != Phase.Returning) return;
+        if (_result?.TrySetResult(false) != true) return;
         State = Phase.Pausing;
         Deadline = 0;
     }
 
     internal void Close()
     {
+        _result?.TrySetResult(false);
         Connection = null;
         Deadline = 0;
         Enter(Phase.Closed);

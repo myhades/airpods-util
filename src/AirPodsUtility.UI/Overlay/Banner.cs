@@ -280,12 +280,12 @@ internal sealed class Banner : Window
         string type = message.S("type");
         if (Capture && type == "testGlass")
         {
-            foreach (string kind in new[] { "connected", "listening", "lowBattery", "disconnected" })
+            foreach (string kind in new[] { "connected", "listening", "lowBattery", "connecting", "disconnected" })
             {
                 var sample = new JsonObject { ["kind"] = kind, ["pct"] = 8,
                     ["battery"] = new JsonObject { ["left"] = new JsonObject { ["pct"] = 88 } } };
                 bool ring = StatusHud.Create(sample, false).Children.OfType<ContentControl>().Any(c => c.Content is Grid);
-                if (ring != (kind != "disconnected")) throw new InvalidOperationException($"Unexpected battery ring for {kind}");
+                if (ring != (kind is not ("connecting" or "disconnected"))) throw new InvalidOperationException($"Unexpected battery ring for {kind}");
             }
             if (StatusHud.Create(new JsonObject { ["kind"] = "connected" }, false).Children.OfType<ContentControl>().Any())
                 throw new InvalidOperationException("Empty battery gauge before first report");
@@ -351,7 +351,7 @@ internal sealed class Banner : Window
         }
         if (type == "battery")
         {
-            if (_last == null || _last.S("id") != message.S("id") || _last.S("kind") is "lowBattery" or "disconnected" or "moved") return;
+            if (_last == null || _last.S("id") != message.S("id") || _last.S("kind") is "lowBattery" or "connecting" or "disconnected" or "moved") return;
             var prior = StatusHud.Describe(_last);
             _last["battery"] = message["battery"]?.DeepClone();
             if (prior == StatusHud.Describe(_last) || _ready && _running && _motion.Elapsed.TotalMilliseconds >= ExitStart)
@@ -359,7 +359,7 @@ internal sealed class Banner : Window
         }
         else if (type == "status")
         {
-            if (message.S("kind") is not ("connected" or "disconnected" or "lowBattery" or "listening" or "moved")) return;
+            if (message.S("kind") is not ("connected" or "connecting" or "disconnected" or "lowBattery" or "listening" or "moved")) return;
             _last = message;
             _play = Capture && message.B("play");
         }
@@ -413,7 +413,7 @@ internal sealed class Banner : Window
                 _holdOnly = _ready && !continueEntry && _opacity >= .9999 && _scale >= .9999;
                 if (!continueEntry)
                     _resume = _ready && !_holdOnly ? (_scale, _dy, _opacity, _glass.Focus) : null;
-                _dwell = _last.S("kind") == "listening" ? 4000 : 8533;
+                _dwell = _last.S("kind") switch { "listening" => 4000, "connecting" => 6000, _ => 8533 };
                 _motion.Restart();
             }
             double time = _motion.Elapsed.TotalMilliseconds;

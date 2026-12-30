@@ -134,9 +134,9 @@ internal sealed partial class TrayApp
             _overlay = Launch("--notification", OnNotification);
     }
 
-    private void ShowStatus(AapSession? pair, string kind, string detail, int? percent = null, bool preview = false)
+    private void ShowStatus(AapSession? pair, string kind, string detail, int? percent = null, bool preview = false, ulong? target = null)
     {
-        if (_exiting || (!preview && (!_prefs.Overlay || pair == null))) return;
+        if (_exiting || (!preview && (!_prefs.Overlay || (pair == null && target == null)))) return;
         EnsureOverlay();
         if (_overlay == null) return;
         _takeBackPair = kind == "moved" ? pair?.Address ?? 0 : 0;
@@ -144,7 +144,7 @@ internal sealed partial class TrayApp
         Utf8JsonWriter w = _writer.Begin("status");
         w.WriteString("kind", kind);
         if (preview) w.WriteBoolean("preview", true);
-        ulong? address = pair?.Address ?? Selected();
+        ulong? address = pair?.Address ?? target ?? Selected();
         w.WriteString("id", address is ulong id ? Mac.Format(id) : "preview");
         w.WriteString("name", pair?.State.Name ?? (address is ulong device ? DeviceName(device) : "AirPods Pro"));
         w.WriteString("detail", detail);
@@ -153,7 +153,7 @@ internal sealed partial class TrayApp
         w.WriteString("position", _prefs.OverlayPosition);
         if (percent is int pct) w.WriteNumber("pct", pct);
         if (pair != null) MessageWriter.WriteBatteries(w, pair.State);
-        else
+        else if (preview)
         {
             // The sample belongs to this one preview. Never persist it in the device state.
             w.WriteStartObject("battery");

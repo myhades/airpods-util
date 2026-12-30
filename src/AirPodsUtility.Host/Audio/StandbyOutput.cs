@@ -7,9 +7,8 @@ using AirPodsUtility.Host.Core;
 
 namespace AirPodsUtility.Host.Audio;
 
-// A disposable USB Audio Class 1 render endpoint, available before the physical
-// endpoint disappears. Its clock only advances by one URB per pacing interval.
-// Never record, forward or persist the temporary render packets.
+// A silent USB Audio Class 1 endpoint. Complete transfers at normal speed
+// while Windows reconnects. Never store or replay the discarded audio.
 internal sealed class StandbyOutput
 {
     private const string Bus = "1-97";
@@ -21,11 +20,6 @@ internal sealed class StandbyOutput
 
     private long _startedAt;
     public long StartedAt => Volatile.Read(ref _startedAt);
-    internal const int HoldLimit = 5000;
-    internal static int HoldRemaining(long start, long now) => (int)Math.Clamp(start + HoldLimit - now, 0, HoldLimit);
-    public bool Released => _drain.IsSet;
-    private readonly ManualResetEventSlim _drain = new();
-    public void ReleaseClock() => _drain.Set();
 
     private void SetAlt(byte alt)
     {
@@ -38,6 +32,7 @@ internal sealed class StandbyOutput
     private Task _volumeTask = Task.CompletedTask;
     private readonly ManualResetEvent _synced = new(false);
     public bool VolumeSynced => _synced.WaitOne(0);
+    public bool RetireRequested { get; set; }
     public bool WasDefault { get; set; }
     public Task? Restoring { get; set; }
 
@@ -158,15 +153,16 @@ internal sealed class StandbyOutput
         {
             try
             {
+                ulong next = 0;
                 foreach (var job in jobs.GetConsumingEnumerable())
                 {
                     if (!pending.ContainsKey(job.Seq)) continue;
-                    // 10 ms transfers every 450 ms. A single multi-second hold
-                    // invalidates the Windows endpoint on this controller.
-                    // Bound the hold independently of paging, COM and UI stalls.
-                    int budget = Math.Min(450, HoldRemaining(StartedAt, Environment.TickCount64));
-                    if (budget > 0 && !_drain.IsSet) _drain.Wait(budget, _stop.Token);
-                    else if (_stop.Token.WaitHandle.WaitOne(job.Packets)) return;
+                    // USB full-speed packets each represent 1 ms. Accumulate
+                    // deadlines so scheduler jitter does not slow the player.
+                    QueryInterruptTimePrecise(out ulong now);
+                    if (next == 0 || now > next + 300_000) next = now;
+                    next += (ulong)job.Packets * 10_000;
+                    if (next > now && _stop.Token.WaitHandle.WaitOne((int)((next - now + 9999) / 10_000))) return;
                     if (!pending.TryRemove(job.Seq, out _))
                     {
                         continue; // unlinked

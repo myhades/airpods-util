@@ -88,7 +88,7 @@ internal static class StatusHud
         string kind = status.S("kind");
         int? pct = kind switch
         {
-            "disconnected" or "moved" => null,
+            "disconnected" or "connecting" or "moved" => null,
             "lowBattery" => status.N("pct"),
             _ => EarbudPercent(status["battery"])
         };

@@ -182,6 +182,7 @@ internal sealed partial class TrayApp : ApplicationContext
         session.Changed += OnSessionChanged;
         session.RemoteLoss += OnRemoteLoss;
         session.Moved += OnMoved;
+        session.LocalTakeover += OnLocalTakeover;
         // An AAP session can be replaced while its ACL survives. Do not
         // inherit an earlier client's Active preference in Standard.
         if (HostSettings.SupportsSeamless(session.Address))
@@ -203,6 +204,7 @@ internal sealed partial class TrayApp : ApplicationContext
         session.Changed -= OnSessionChanged;
         session.RemoteLoss -= OnRemoteLoss;
         session.Moved -= OnMoved;
+        session.LocalTakeover -= OnLocalTakeover;
         MarkDirty(Dirty.Session);
     }
 
@@ -415,9 +417,11 @@ internal sealed partial class TrayApp : ApplicationContext
                     if (available)
                     {
                         _ = _connections.PlayerFor(address)?.Refresh();
+                        bool handled = _cycle is { State: MediaReturnCycle.Phase.Returning or MediaReturnCycle.Phase.Pausing } cycle &&
+                            cycle.Address == address;
                         await RestoreOutputAsync(address);
                         if (ct.IsCancellationRequested || _exiting) return;
-                        if (!PassiveJoin(address))
+                        if (!handled && !PassiveJoin(address))
                             ShowStatus(_session, "connected", Text("status.connected"));
                     }
                     else ShowDeparture(_session);
