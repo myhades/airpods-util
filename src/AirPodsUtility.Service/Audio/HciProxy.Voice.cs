@@ -374,6 +374,7 @@ internal sealed partial class HciProxy
 
     private void OnGatewayDataLocked(Link link, HandsFreeDecline hf, HandsFreeAg ag, ReadOnlySpan<byte> info)
     {
+        if (!ag.Connected) hf.LastProgress = Environment.TickCount64;
         hf.Received++;
         bool controlOnly = link.Did?.KeepHandsFreeControl == true && !HdVoiceOn(link.Address);
         foreach ((byte[] reply, AgEvent e) in ag.Feed(info, controlOnly))
@@ -403,6 +404,39 @@ internal sealed partial class HciProxy
         if (controlOnly && ag.PendingBattery)
             _ = FlushBatteryAsync(link, hf, ag, ++hf.BatteryGeneration);
     }
+
+    // DLC open is not an HFP service-level connection. A silent first DLC on
+    // radio startup can otherwise linger until the peer times out. Give each
+    // AT fragment a fresh budget and use the normal reconnect backoff once.
+    private async Task CheckGatewaySetupAsync(Link link, HandsFreeDecline hf)
+    {
+        const int timeout = 8000;
+        int delay = timeout;
+        while (true)
+        {
+            await Task.Delay(delay).ConfigureAwait(false);
+            lock (_gate)
+            {
+                if (!CanRecoverGatewayLocked(link, hf)) return;
+                long silent = Environment.TickCount64 - hf.LastProgress;
+                if (silent >= timeout)
+                {
+                    link.GatewayRecovered = true;
+                    Log.Warn("hfp", "Control setup stalled, closing the unnegotiated channel once");
+                    CloseDeclineLocked(link, hf);
+                    return;
+                }
+                delay = timeout - (int)silent;
+            }
+        }
+    }
+
+    private bool CanRecoverGatewayLocked(Link link, HandsFreeDecline hf) =>
+        _links.TryGetValue(link.Handle, out var current) && current == link && link.Encrypted &&
+        link.Decline == hf && hf.Step == DeclineStep.Open && hf.Gateway is { Connected: false } &&
+        !link.GatewayRecovered && link.Did?.KeepHandsFreeControl == true && link.WindowsRfcomm.Count == 0 &&
+        !link.CallAudio && link.Voice == null && link.VoiceWanted == null &&
+        !link.MicStreaming && !link.MicReported && !HdVoiceOn(link.Address);
 
     private async Task FlushBatteryAsync(Link link, HandsFreeDecline hf, HandsFreeAg ag, int generation)
     {

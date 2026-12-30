@@ -1699,6 +1699,11 @@ internal sealed partial class HciProxy
                 {
                     _ = CutDeclineShortAsync(link, decline, SilentTimeout);
                 }
+                else if (link.Did?.KeepHandsFreeControl == true && !link.GatewayRecovered && !HdVoiceOn(link.Address))
+                {
+                    decline.LastProgress = Environment.TickCount64;
+                    _ = CheckGatewaySetupAsync(link, decline);
+                }
                 break;
             case Rfcomm.Uih when dlci == decline.Dlci && decline.Step == DeclineStep.Open && info.Length > 0 && decline.Gateway is { } gateway:
                 OnGatewayDataLocked(link, decline, gateway, info);
@@ -1939,6 +1944,7 @@ internal sealed partial class HciProxy
         public AapChannel? VoiceWanted;
         /// <summary>HD voice: our Hands-Free retries on this link since HD voice was switched, and the end of the current pause.</summary>
         public int GatewayRetries;
+        public bool GatewayRecovered;
         public long GatewayNotBefore;
         /// <summary>
         /// Windows' own RFCOMM channels (its CIDs); its requests (id -> its CID) and those the AirPods answered (their CID ->
@@ -1983,6 +1989,7 @@ internal sealed partial class HciProxy
         /// <summary>Frames the AirPods allow us to send (RFCOMM credits), and their frames not yet given credits back.</summary>
         public int RemoteCredits;
         public int BatteryGeneration;
+        public long LastProgress;
         public int Received;
     }
 
