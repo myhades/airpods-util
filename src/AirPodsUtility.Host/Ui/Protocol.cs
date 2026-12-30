@@ -300,7 +300,9 @@ internal sealed class MessageWriter
         WriteCaps(w, d.Capabilities, d.ModelNumber);
         w.WriteString("conn", conn);
         if (playingOn != null) w.WriteString("playingOn", playingOn);
-        w.WriteBoolean("seamless", HostSettings.SupportsSeamless(d.Address));
+        var routing = HostSettings.SeamlessMode(d.Address);
+        w.WriteBoolean("seamless", routing != null);
+        w.WriteBoolean("seamlessOff", routing == "Observe");
         w.WriteBoolean("hasKeys", d.HasKeys);
         if (batteries is { } b)
         {

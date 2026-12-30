@@ -1,15 +1,14 @@
 <UserControl x:Class="AirPodsUtility.BatteryGlyph"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    Width="22" Height="12" VerticalAlignment="Center" IsTabStop="False">
+    Height="15" VerticalAlignment="Center" IsTabStop="False" IsHitTestVisible="False">
     <Grid FlowDirection="LeftToRight" UseLayoutRounding="False">
-        <Border Width="20" Height="12" HorizontalAlignment="Left"
-                CornerRadius="2" BorderThickness="1" BorderBrush="{ThemeResource TextFillColorPrimaryBrush}"/>
-        <Border Width="2" Height="5" HorizontalAlignment="Right" VerticalAlignment="Center"
-                CornerRadius="0,1,1,0" Background="{ThemeResource TextFillColorPrimaryBrush}"/>
-        <Border x:Name="Level" HorizontalAlignment="Left" VerticalAlignment="Center"
-                Height="8" Margin="2,0,0,0" CornerRadius="1" Background="#34C759"/>
-        <Path x:Name="Bolt" Data="M10,1 L7.4,6.6 L9.5,6.6 L8.6,11 L13,5 L10.8,5 L12.4,1 Z"
-              Fill="White" Stroke="#33000000" StrokeThickness="0.45" StrokeLineJoin="Round"/>
+        <Path x:Name="LeftBud" Fill="{ThemeResource TextFillColorPrimaryBrush}"
+            Data="M0,4 C0,-1 8,-1.2 9.1,3.2 Q9.8,6 6.7,7.8 L6.7,13.4 Q6.7,15 5,15 Q3.4,15 3.4,13.4 V9 C1,8.6 0,7 0,4 Z M1.2,4.1 C1.5,1.6 5,3.8 5,6 Q4.8,8.6 2.6,7 Q1.1,6 1.2,4.1 Z M5,2.4 A.8,.8 0 1 0 6.6,2.4 A.8,.8 0 1 0 5,2.4 Z"/>
+        <Path x:Name="RightBud" Fill="{ThemeResource TextFillColorPrimaryBrush}" RenderTransformOrigin=".5,.5" Data="M0,4 C0,-1 8,-1.2 9.1,3.2 Q9.8,6 6.7,7.8 L6.7,13.4 Q6.7,15 5,15 Q3.4,15 3.4,13.4 V9 C1,8.6 0,7 0,4 Z M1.2,4.1 C1.5,1.6 5,3.8 5,6 Q4.8,8.6 2.6,7 Q1.1,6 1.2,4.1 Z M5,2.4 A.8,.8 0 1 0 6.6,2.4 A.8,.8 0 1 0 5,2.4 Z">
+            <Path.RenderTransform><ScaleTransform ScaleX="-1"/></Path.RenderTransform>
+        </Path>
+        <Path x:Name="Case" VerticalAlignment="Center" Fill="{ThemeResource TextFillColorPrimaryBrush}"
+            Data="M0,4 Q0,0 4,0 H14 Q18,0 18,4 V4.6 H0 Z M0,5.5 H18 V10 Q18,14 14,14 H4 Q0,14 0,10 Z M8,7 H10 V8 H8 Z"/>
     </Grid>
 </UserControl>

@@ -190,6 +190,7 @@ internal sealed partial class TrayApp
 
     private async Task ConnectionAsync(ulong address, List<string> group)
     {
+        _quietActions.Remove(address);
         long deadline = NewDeadline();
         if (Find(address) == null) return;
         bool attached = _connections.ShownSession?.Address == address;

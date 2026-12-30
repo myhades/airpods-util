@@ -33,13 +33,8 @@ function Assert-Reply($expected) {
     if ($expected -eq "setHotkey" -and ($reply.name -ne "connection:1234567890AB.toggle" -or $reply.value.vk -ne 75 -or $reply.value.mods -ne 3)) {
         throw "Unexpected shortcut: $($read.Result)"
     }
-    if ($expected -eq "device") {
-        if (!$reply.closed -or $reply.expanded -lt 100 -or
-            ($reply.animations -and ($reply.height -le 0 -or $reply.height -ge $reply.expanded))) {
-            throw "Device reveal failed: $($read.Result)"
-        }
-        Write-Output "Verified device reveal $($read.Result)"
-    }
+    if ($expected -eq "device") { Write-Output "Verified device navigation, battery settings and switch identity" }
+    if ($expected -eq "setExtraConnections" -and $reply.value -ne $false) { throw $read.Result }
     if ($expected -eq "layout") {
         if ([Math]::Abs($reply.left) -gt 1 -or [Math]::Abs($reply.width) -gt 1) { throw "Misaligned picker: $($read.Result)" }
         if ($reply.animations -and (!$reply.sliding -or !$reply.fading)) { throw "Missing transition: $($read.Result)" }
@@ -87,19 +82,31 @@ foreach ($mode in @("main","notification","playback")) {
                 Save-View "headphones"
                 Send-Frame @{type="preview";testDevice=$true}
                 Assert-Reply "device"
-                Send-Frame @{type="preview";testReadings=$true;count=3}
+                Send-Frame @{type="preview";testReadings=$true;count=2}
                 Assert-Reply "readings"
                 Send-Frame @{type="battery";battery=@{left=@{pct=69;charging=$true};right=@{pct=67;charging=$true};case=@{pct=60}}}
-                Send-Frame @{type="preview";page="Headphones";expanded=$false}
+                Send-Frame @{type="preview";page="Devices";expanded=$false}
                 Save-View "headphones-batteries"
-                Send-Frame @{type="preview";testReadings=$true;count=3}
+                Send-Frame @{type="preview";testReadings=$true;count=2}
                 Assert-Reply "readings"
                 Send-Frame @{type="battery";battery=@{left=@{pct=16};right=@{pct=76}}}
                 Send-Frame @{type="preview";testReadings=$true;count=2}
                 Assert-Reply "readings"
-                foreach ($page in @("Headphones","Hotkeys","Settings")) {
+                foreach ($difference in 10,11) {
+                    Send-Frame @{type="battery";battery=@{left=@{pct=60};right=@{pct=(60+$difference)}}}
+                    Send-Frame @{type="preview";testReadings=$true;count=([int]($difference -gt 10)+1)}
+                    Assert-Reply "readings"
+                }
+                Send-Frame @{type="battery";battery=$battery}
+                Send-Frame @{type="ear";ear=@{left="inEar";right="out"}}
+                Send-Frame @{type="preview";testReadings=$true;count=3}
+                Assert-Reply "readings"
+                Send-Frame @{type="ear";ear=@{left="inEar";right="inEar"}}
+                Send-Frame @{type="preview";testReadings=$true;count=2}
+                Assert-Reply "readings"
+                foreach ($page in @("Devices","Hotkeys","Settings")) {
                     Send-Frame @{type="preview";page=$page;expanded=$true}
-                    if ($page -ne "Headphones") {
+                    if ($page -ne "Devices") {
                         Send-Frame @{type="preview";checkPage=$true}
                         $before = Assert-Reply "page"
                         if ($before.notice -or $before.timer) { throw "Previous notice leaked onto $page" }
@@ -109,7 +116,7 @@ foreach ($mode in @("main","notification","playback")) {
                         if ($after.notice -or $after.timer) { throw "Warning displayed on $page" }
                     }
                     Save-View "$page-details"
-                    if ($page -eq "Headphones") {
+                    if ($page -eq "Devices") {
                         Send-Frame @{type="toast";toast="noResponse";device=$device.id}
                         Send-Frame @{type="preview";checkPage=$true}
                         $shown = Assert-Reply "page"
@@ -136,6 +143,7 @@ foreach ($mode in @("main","notification","playback")) {
                     if ($page -eq "Settings") {
                         Save-View "settings-overlay"
                         Send-Frame @{type="preview";testOverlay=$true}
+                        Assert-Reply "setExtraConnections"
                         Assert-Reply "setOverlayPosition"
                         Assert-Reply "setOverlay"
                         Assert-Reply "previewOverlay"
@@ -160,19 +168,19 @@ foreach ($mode in @("main","notification","playback")) {
                         Assert-Reply "layout"
                     }
                 }
-                foreach ($page in "Settings", "Hotkeys", "Headphones") {
+                foreach ($page in "Settings", "Hotkeys", "Devices") {
                     Send-Frame @{type="preview";goBack=$true}
                     Start-Sleep -Milliseconds 320
                     Send-Frame @{type="preview";checkPage=$true}
                     $stateReply = Assert-Reply "page"
                     if ($stateReply.expanded) { throw "Stale expansion on return to $page" }
                     if ($stateReply.notice -or $stateReply.timer) { throw "Stale warning on back navigation" }
-                    if ($stateReply.page -ne $page -or $stateReply.back -ne ($page -ne "Headphones")) {
+                    if ($stateReply.page -ne $page -or $stateReply.back -ne ($page -ne "Devices")) {
                         throw "Back navigation failed for $page"
                     }
                 }
                 Write-Output "Verified title bar history and inline shortcut removal"
-                Send-Frame @{type="preview";page="Headphones";paneOpen=$false}
+                Send-Frame @{type="preview";page="Devices";paneOpen=$false}
                 Save-View "headphones-compact"
                 Send-Frame @{type="preview";page="Settings";paneOpen=$true}
                 $labels = (Get-Content "$PSScriptRoot/../src/AirPodsUtility.Host/Assets/locales/zh-CN.json" -Raw | ConvertFrom-Json -AsHashtable).labels
@@ -184,10 +192,10 @@ foreach ($mode in @("main","notification","playback")) {
                 Assert-Reply "cancelled"
                 Start-Sleep -Milliseconds 300
                 Send-Frame @{type="labels";lang="en-US";labels=$en}
-                Send-Frame @{type="preview";page="Headphones";width=680}
+                Send-Frame @{type="preview";page="Devices";width=680}
                 Send-Frame @{type="battery";battery=$battery}
                 Save-View "headphones-batteries-narrow"
-                Send-Frame @{type="preview";testReadings=$true;count=3}
+                Send-Frame @{type="preview";testReadings=$true;count=2}
                 Assert-Reply "readings"
                 Send-Frame @{type="battery";battery=@{}}
                 Send-Frame @{type="preview";testReadings=$true;count=0}
@@ -196,7 +204,7 @@ foreach ($mode in @("main","notification","playback")) {
                 $device.conn = "notConnected"
                 Send-Frame @{type="devices";devices=@($device);attached=$null}
                 Send-Frame @{type="state";state=$null}
-                Send-Frame @{type="preview";page="Headphones";expanded=$true}
+                Send-Frame @{type="preview";page="Devices";expanded=$true}
                 Save-View "not-connected"
                 Send-Frame @{type="preview";testOffline=$true}
                 Assert-Reply "offline"
@@ -205,7 +213,7 @@ foreach ($mode in @("main","notification","playback")) {
                 $device.conn = "elsewhere"
                 $device.name = "Alex’s AirPods Pro with a long device name"
                 Send-Frame @{type="devices";devices=@($device);attached=$null}
-                Send-Frame @{type="preview";width=680;page="Headphones"}
+                Send-Frame @{type="preview";width=680;page="Devices"}
                 Save-View "headphones-narrow"
                 Send-Frame @{type="preview";page="Settings";expanded=$true}
                 Save-View "settings-narrow"

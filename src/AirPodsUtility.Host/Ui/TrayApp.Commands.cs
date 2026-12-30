@@ -75,15 +75,18 @@ internal sealed partial class TrayApp
                     s.SetEqualizerAsync(bands[0] == 1, bands[1], bands[2], bands[3], ct), Dirty.Settings);
                 break;
             case "connect" when id != 0:
+                QuietAction(id, "connected");
                 Connect(id);
                 break;
             case "cancel" when id != 0:
                 Cancel(id);
                 break;
             case "disconnect" when id != 0:
+                QuietAction(id, "disconnected");
                 Disconnect(id, reconnect: false);
                 break;
             case "reconnect" when id != 0:
+                QuietAction(id, "connected");
                 Disconnect(id, reconnect: true);
                 break;
             case "setListeningMode" when MessageWriter.TryParse(m.Mode, out ListeningMode mode):
@@ -163,6 +166,10 @@ internal sealed partial class TrayApp
                 if (_prefs.Overlay) { EnsureOverlay(); SyncConnecting(); }
                 else DestroyOverlay();
                 break;
+            case "setExtraConnections" when m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
+                SavePrefs(_prefs with { ExtraConnectionsDisabled = !m.Value.GetBoolean() });
+                SyncConnecting();
+                break;
             case "setOverlayPosition" when m.Value.ValueKind == JsonValueKind.String &&
                 m.Value.GetString() is "taskbar" or "topLeft" or "topCenter" or "topRight" or "bottomLeft" or "bottomCenter" or "bottomRight":
                 SavePrefs(_prefs with { OverlayPosition = m.Value.GetString()! });
@@ -221,6 +228,7 @@ internal sealed partial class TrayApp
     {
         if (await ConnectCoreAsync(address) is { } failure)
         {
+            _quietActions.Remove(address);
             SendToast(failure, address);
         }
     }
@@ -389,6 +397,7 @@ internal sealed partial class TrayApp
             Log.Info("ui", $"disconnect {Mac.Format(address)}: {ok}, reconnect={reconnect}");
             if (!ok)
             {
+                _quietActions.Remove(address);
                 SendToast("disconnectFailed", address);
                 SendRealState();
             }
@@ -539,11 +548,55 @@ internal sealed partial class TrayApp
 
     // ---- Host settings and app prefs ----
 
+    private bool _changingMode;
+
+    private async Task SetSeamlessModeAsync(ulong address, string choice)
+    {
+        if (_changingMode || HostSettings.SeamlessMode(address) is not string current) return;
+        _changingMode = true;
+        try
+        {
+            // The service selects this pair's identity once per classic Bluetooth link.
+            string desired = choice == "off" ? "Observe" : "Apple";
+            if (desired != current)
+            {
+                var info = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = Path.Combine(Environment.SystemDirectory, "reg.exe"),
+                    UseShellExecute = true, Verb = "runas", WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
+                    Arguments = $@"add HKLM\SOFTWARE\AirPodsUtility /v DeviceIdentity /t REG_SZ /d {desired}:{address:X12} /f /reg:64"
+                };
+                using var process = System.Diagnostics.Process.Start(info);
+                if (process == null) return;
+                await process.WaitForExitAsync();
+                if (process.ExitCode != 0 || HostSettings.SeamlessMode(address) != desired)
+                {
+                    SendToast("noResponse", address);
+                    return;
+                }
+            }
+            await ApplyHostSettingsAsync(address, s => s with { ReconnectOnPlayback = choice == "active" }, toast: true);
+        }
+        catch (Win32Exception ex)
+        {
+            if (ex.NativeErrorCode != 1223) SendToast("noResponse", address);
+        }
+        finally { _changingMode = false; }
+    }
+
     private async void SetHostSetting(ulong address, string? name, JsonElement value)
     {
+        if (name == "seamlessMode" && value.ValueKind == JsonValueKind.String &&
+            value.GetString() is "off" or "standard" or "active")
+        {
+            await SetSeamlessModeAsync(address, value.GetString()!);
+            SendDevices(force: true);
+            SendHostSettings(address);
+            return;
+        }
         Func<HostSettings, HostSettings>? change = name switch
         {
-            "chargingNotifications" when value.ValueKind is JsonValueKind.True or JsonValueKind.False => s => s with { ChargingNotifications = value.GetBoolean() },
+            "chargingNotifications" when value.ValueKind is JsonValueKind.True or JsonValueKind.False => s => s with { ChargingNotificationPreference = value.GetBoolean() },
             "reconnectOnPlayback" when value.ValueKind is JsonValueKind.True or JsonValueKind.False &&
                 HostSettings.SupportsSeamless(address) => s => s with { ReconnectOnPlayback = value.GetBoolean() },
             "disableHandsFree" when value.ValueKind is JsonValueKind.True or JsonValueKind.False && value.GetBoolean() is var off => s => s with { DisableHandsFree = off },

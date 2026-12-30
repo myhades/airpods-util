@@ -18,21 +18,26 @@ public sealed record HostSettings
     public static readonly HostSettings Default = new();
 
     public bool DisableHandsFree { get; init; } = true;
-    public bool ChargingNotifications { get; init; } = true;
+    [JsonPropertyName("chargingNotifications")]
+    public bool? ChargingNotificationPreference { get; init; }
+    [JsonIgnore] public bool ChargingNotifications => ChargingNotificationPreference ?? true;
     public bool ReconnectOnPlayback { get; init; }
 
-    internal static bool SupportsSeamless(ulong address)
+    internal static bool SupportsSeamless(ulong address) => SeamlessMode(address) == "Apple";
+
+    internal static string? SeamlessMode(ulong address)
     {
         try
         {
             var target = Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\AirPodsUtility", "DidTrial", null) as string;
-            return address != 0 && string.Equals(target, $"Apple:{address:X12}", StringComparison.OrdinalIgnoreCase);
+            if (address != 0 && target?.Split(':') is [string mode, string peer] &&
+                mode is "Apple" or "Observe" && string.Equals(peer, $"{address:X12}", StringComparison.OrdinalIgnoreCase))
+                return mode;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
-        {
-            return false;
-        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
+        return null;
     }
+
     /// <summary>Low audio latency: Windows' sound stream to the pair is kept running.</summary>
     public bool LowLatency { get; init; }
     /// <summary>Low mic latency: the AirPods mic (or HD voice link) streams all the time.</summary>
@@ -67,6 +72,8 @@ public sealed record UiPrefs
     public double WindowHeight { get; init; } = 640;
     [JsonPropertyName("headless")] // Preserve the installed tray preference.
     public bool HideTray { get; init; }
+    public bool ExtraConnectionsDisabled { get; init; }
+    [JsonIgnore] public bool ExtraConnections => !ExtraConnectionsDisabled;
     public bool OverlayDisabled { get; init; }
     [JsonIgnore] public bool Overlay => !OverlayDisabled;
     public string OverlayPosition { get; init; } = "topRight";

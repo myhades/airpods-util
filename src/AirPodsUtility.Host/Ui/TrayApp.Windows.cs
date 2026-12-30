@@ -67,6 +67,7 @@ internal sealed partial class TrayApp
         w.WriteBoolean("startup", StartupRegistration.IsEnabled());
         w.WriteBoolean("hideTray", _prefs.HideTray);
         w.WriteBoolean("overlay", _prefs.Overlay);
+        w.WriteBoolean("extraConnections", _prefs.ExtraConnections);
         w.WriteString("overlayPosition", _prefs.OverlayPosition);
         w.WriteBoolean("adapterUnsupported", _adapterUnsupported);
         w.WriteBoolean("restartPending", _restartPending);
@@ -136,6 +137,17 @@ internal sealed partial class TrayApp
 
     // One banner, owned by the same state as the device list. Active can
     // still be waiting for audio after the Windows endpoint has appeared.
+    private readonly Dictionary<ulong, (string Terminal, long Until)> _quietActions = new();
+    private void QuietAction(ulong id, string terminal) => _quietActions[id] = (terminal, NewDeadline());
+
+    private bool InAppAction(ulong id)
+    {
+        if (!_quietActions.TryGetValue(id, out var action)) return false;
+        if (Remaining(action.Until) > 0) return true;
+        _quietActions.Remove(id);
+        return false;
+    }
+
     private ulong _connectingBanner;
 
     private void SyncConnecting()
@@ -164,6 +176,7 @@ internal sealed partial class TrayApp
                     if (next == _connectingBanner) break;
                 }
         }
+        if (!_prefs.ExtraConnections || InAppAction(next)) next = 0;
         if (next == _connectingBanner) return;
         if (next != 0)
             ShowStatus(null, "connecting", Text("status.connecting"), target: next);
@@ -179,6 +192,16 @@ internal sealed partial class TrayApp
     private void ShowStatus(AapSession? pair, string kind, string detail, int? percent = null, bool preview = false, ulong? target = null)
     {
         if (_exiting || (!preview && (!_prefs.Overlay || (pair == null && target == null)))) return;
+        if (!preview && kind is "connecting" or "connected" or "disconnected")
+        {
+            ulong source = pair?.Address ?? target.GetValueOrDefault();
+            if (InAppAction(source))
+            {
+                if (_quietActions[source].Terminal == kind) _quietActions.Remove(source);
+                return;
+            }
+            if (!_prefs.ExtraConnections && kind != "connected") return;
+        }
         EnsureOverlay();
         if (_overlay == null) return;
         if (_connectingBanner != 0 && (preview || kind is "listening" or "lowBattery" or "charged")) return;

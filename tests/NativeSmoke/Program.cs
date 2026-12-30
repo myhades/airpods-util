@@ -308,14 +308,15 @@ try
     if (!store.Ui.HideTray || !store.Ui.Overlay || store.Ui.OverlayPosition != "topRight" || store.LoadFailed)
         throw new InvalidOperationException($"Settings read failed {store.Ui}");
     const ulong address = 0x1234567890AB;
+    if (!store.Ui.ExtraConnections) throw new InvalidOperationException("Connection alerts must default on");
     if (!store.Get(address).ChargingNotifications || store.Get(address).ReconnectOnPlayback) throw new InvalidOperationException("New devices should not opt in");
-    store.Set(address, HostSettings.Default with { MicMode = MicMode.WideSpectrum, LowLatency = true, ChargingNotifications = false, ReconnectOnPlayback = true });
+    store.Set(address, HostSettings.Default with { MicMode = MicMode.WideSpectrum, LowLatency = true, ChargingNotificationPreference = false, ReconnectOnPlayback = true });
     store.SetEarDetection(address, false);
     store.SetMicSide(address, MicSide.Left);
     store.SetStemModes(address, StemModes.Transparency | StemModes.NoiseCancellation);
     foreach (string position in new[] { "taskbar", "topLeft", "topCenter", "topRight", "bottomLeft", "bottomCenter", "bottomRight" })
     {
-        store.SetUi(store.Ui with { HideTray = false, OverlayDisabled = true, OverlayPosition = position });
+        store.SetUi(store.Ui with { HideTray = false, OverlayDisabled = true, ExtraConnectionsDisabled = true, OverlayPosition = position });
         var loaded = OpenStore();
         if (loaded.Get(address).ChargingNotifications || !loaded.Get(address + 1).ChargingNotifications || !loaded.Get(address).ReconnectOnPlayback || loaded.Get(address + 1).ReconnectOnPlayback ||
             loaded.Ui != store.Ui || !loaded.Get(address).LowLatency || loaded.Get(address).MicMode != MicMode.WideSpectrum ||

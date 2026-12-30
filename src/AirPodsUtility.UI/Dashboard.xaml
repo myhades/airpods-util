@@ -44,15 +44,15 @@
                     </NavigationViewItem>
                 </NavigationView.FooterMenuItems>
             </NavigationView>
-            <Grid Grid.Column="1" x:Name="PageContent" Padding="24,24,24,0">
+            <Grid Grid.Column="1" x:Name="PageContent" Padding="24,24,0,0">
                 <Grid.RenderTransform><TranslateTransform x:Name="PageOffset"/></Grid.RenderTransform>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
-                <InfoBar Grid.Row="0" x:Name="Notice" Margin="0,0,0,10" Visibility="Collapsed"/>
+                <InfoBar Grid.Row="0" x:Name="Notice" Margin="0,0,24,10" Visibility="Collapsed"/>
                 <ScrollViewer Grid.Row="1" x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
-                    <StackPanel x:Name="Body" Spacing="8" Padding="0,0,0,24"/>
+                    <StackPanel x:Name="Body" Spacing="8" Padding="0,0,24,24"/>
                 </ScrollViewer>
             </Grid>
         </Grid>

@@ -289,7 +289,7 @@ internal sealed partial class TrayApp : ApplicationContext
 
     private void OnHostSettingsChanged(ulong address, HostSettings settings)
     {
-        if (HostSettings.SupportsSeamless(address))
+        if (HostSettings.SeamlessMode(address) != null)
         {
             if (_connections.Session is { } session && session.Address == address)
                 _ = session.ConfigureReturnAsync(settings.ReconnectOnPlayback);

@@ -73,7 +73,13 @@ public sealed partial class Dashboard
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(preview, T("Show preview"));
         var row = SettingRow("Position", Stack(true, 8, position, preview));
         row.SizeChanged += (_, e) => position.Width = Math.Clamp(e.NewSize.Width - preview.ActualWidth - 148, 136, 196);
-        Expandable("overlay", T("Status Overlay"), header, Stack(false, 0, row), inset: 0);
+        var extra = SettingRow("Additional Connection Notifications",
+            Switch(Data["extraConnections"] == null || Data.B("extraConnections"), value =>
+            {
+                Data["extraConnections"] = value;
+                Send(new { type = "setExtraConnections", value });
+            }), T("Show when AirPods are connecting or have disconnected."));
+        Expandable("overlay", T("Status Overlay"), header, Stack(false, 0, row, extra), inset: 0);
         Setting("Theme", Choice(["auto", "dark", "light"], Data.S("theme"), theme =>
         {
             Data["theme"] = theme;

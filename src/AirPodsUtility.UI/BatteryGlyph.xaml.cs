@@ -5,12 +5,15 @@ namespace AirPodsUtility;
 
 public sealed partial class BatteryGlyph : UserControl
 {
-    internal BatteryGlyph(int percent, bool charging)
+    internal BatteryGlyph(string kind)
     {
         InitializeComponent();
-        Level.Width = Math.Clamp(percent, 0, 100) * .16;
-        if (percent <= 20 && !charging) Level.Background = new SolidColorBrush(Colors.OrangeRed);
-        Bolt.Visibility = charging ? Visibility.Visible : Visibility.Collapsed;
+        bool both = kind == "buds";
+        LeftBud.Visibility = both || kind == "left" ? Visibility.Visible : Visibility.Collapsed;
+        RightBud.Visibility = both || kind == "right" ? Visibility.Visible : Visibility.Collapsed;
+        if (both) RightBud.Margin = new(10,0,0,0);
+        LeftBud.HorizontalAlignment = RightBud.HorizontalAlignment = HorizontalAlignment.Left;
+        Case.Visibility = kind == "case" ? Visibility.Visible : Visibility.Collapsed;
     }
 }
 

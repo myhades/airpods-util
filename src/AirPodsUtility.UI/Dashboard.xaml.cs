@@ -217,7 +217,7 @@ public sealed partial class Dashboard : Window
                 foreach (var item in _batteryStrip.Children.OfType<StackPanel>())
                 {
                     var origin = item.TransformToVisual(_batteryStrip).TransformPoint(new(0, 0));
-                    if (item.Children[1] is not BatteryGlyph || origin.X + item.ActualWidth > _batteryStrip.ActualWidth + 1)
+                    if (item.Children[0] is not BatteryGlyph || origin.X + item.ActualWidth > _batteryStrip.ActualWidth + 1)
                         throw new InvalidOperationException("Battery reading does not fit the subtitle");
                 }
                 Send(new { type = "readings" });
@@ -250,7 +250,7 @@ public sealed partial class Dashboard : Window
                 var card = Body.Children.OfType<Border>().Select(x => x.Child).OfType<StackPanel>().Single();
                 var header = (Grid)((Grid)card.Children[0]).Children[1];
                 var rows = (StackPanel)((Border)((Grid)card.Children[1]).Children[0]).Child;
-                var actions = (StackPanel)rows.Children.OfType<Grid>().Single().Children[1];
+                var actions = (StackPanel)rows.Children.OfType<Grid>().First().Children[1];
                 var picker = (ComboBox)actions.Children[0];
                 var button = (Button)actions.Children[1];
                 var offset = button.TransformToVisual(picker).TransformPoint(new(0, button.ActualHeight / 2));
@@ -262,6 +262,9 @@ public sealed partial class Dashboard : Window
                 if (Math.Abs(right - themePicker.ActualWidth) > 1)
                     throw new InvalidOperationException("Preview is not aligned with Theme");
                 if (picker.Items.Count != 7) throw new InvalidOperationException("Missing overlay positions");
+                var extra = (ToggleSwitch)((Grid)rows.Children[1]).Children[1];
+                if (!extra.IsOn) throw new InvalidOperationException("Connection alerts default");
+                extra.IsOn = false;
                 picker.SelectedIndex = 0;
                 ((ToggleSwitch)header.Children[1]).IsOn = false;
                 InvokeButton(button);
@@ -347,8 +350,8 @@ public sealed partial class Dashboard : Window
             else Activate();
             return;
         }
-        if (type == "battery") { UpdateCharges(); return; }
-        if (type is "ear" or "accent" or "heartRate"
+        if (type is "battery" or "ear") { UpdateCharges(); return; }
+        if (type is "accent" or "heartRate"
             || type == "mic"
             || (type == "hotkeys" && _page != "Hotkeys")
             || (type == "devices" && _page is not ("Device" or "Devices" or "Hotkeys"))
@@ -503,6 +506,7 @@ public sealed partial class Dashboard : Window
         int index = _rowIndex++;
         if (index >= Body.Children.Count) { Body.Children.Add(row); return; }
         if (Body.Children[index] is Border oldCard && row is Border newCard &&
+            Equals(oldCard.Tag, newCard.Tag) &&
             SwitchRow(oldCard.Child) is Grid oldRow && SwitchRow(newCard.Child) is Grid newRow &&
             oldRow.Children[1] is ToggleSwitch previous && newRow.Children[1] is ToggleSwitch next &&
             AutomationProperties.GetName(previous) == AutomationProperties.GetName(next))
@@ -569,6 +573,15 @@ public sealed partial class Dashboard : Window
         UpdateCharges();
     }
 
+    private TextBlock ConnectionStatus(JsonObject d)
+    {
+        string status = d.S("conn");
+        string text = d.S("playingOn");
+        if (text.Length == 0 || status != "connected")
+            text = Local("status." + status, status == "elsewhere" ? "Connected to another device" : Words(status));
+        return Label(text, 14, opacity: .65);
+    }
+
     private void DeviceCard(JsonObject d)
     {
         string id = d.S("id"), status = d.S("conn");
@@ -576,12 +589,10 @@ public sealed partial class Dashboard : Window
         bool live = connected && Data.S("attached") == id;
         var name = Label(d.S("name"), 20);
         ToolTipService.SetToolTip(name, d.S("name"));
-        var state = Label(Local("status." + status, status == "elsewhere" ? "Connected to another device" : Words(status)), 14, opacity: .68);
+        var state = ConnectionStatus(d);
         var action = ConnectionButton(d);
-        action.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
         var illustration = ProductImage(d.S("model"), d.S("art"), 48);
         string playingOn = d.S("playingOn");
-        if (live && playingOn.Length > 0) state.Text = playingOn;
         var identity = Stack(false, 4, name, live && playingOn.Length == 0 ? LiveSubtitle(state) : state);
         illustration.IsHitTestVisible = identity.IsHitTestVisible = false;
         var header = new Grid { ColumnSpacing = 14, VerticalAlignment = VerticalAlignment.Center, Padding = new(0, 7, 0, 7) };
@@ -635,6 +646,8 @@ public sealed partial class Dashboard : Window
             $"{T(open ? "Collapse" : "Expand")} {title}");
         Settle();
         LabelDisclosure();
+        var card = Card(Stack(false, 0, top, reveal), 0);
+        card.Tag = open;
         var motion = new Storyboard();
         motion.Completed += (_, _) => { motion.Stop(); Settle(); };
         disclosure.Click += (_, _) =>
@@ -642,6 +655,7 @@ public sealed partial class Dashboard : Window
             double from = reveal.Visibility == Visibility.Collapsed ? 0 : reveal.ActualHeight;
             double angle = rotation.Angle;
             open = !open;
+            card.Tag = open;
             if (open) _expanded.Add(id);
             else _expanded.Remove(id);
             LabelDisclosure();
@@ -657,7 +671,7 @@ public sealed partial class Dashboard : Window
             Animate(motion, rotation, "Angle", angle, open ? 180 : 0, duration);
             motion.Begin();
         };
-        AppendRow(Card(Stack(false, 0, top, reveal), 0));
+        AppendRow(card);
     }
 
     // A render rebuilds the controls, but the transition clock belongs to the connection.
@@ -681,17 +695,33 @@ public sealed partial class Dashboard : Window
         var cells = _model.Session?["battery"];
         bool hasReadings = _batteryStrip.Children.Count > 0;
         _batteryStrip.Children.Clear();
-        foreach (var key in new[] { "left", "right", "case", "headphone" })
+        var ear = _model.Session?["ear"];
+        int? left = cells?["left"]?["pct"]?.GetValue<int>(), right = cells?["right"]?["pct"]?.GetValue<int>();
+        bool single = (ear.S("left") == "inEar") != (ear.S("right") == "inEar");
+        if (!single && left is int l && right is int r && Math.Abs(l - r) <= 10)
+            Reading("buds", Math.Min(l, r));
+        else
         {
-            var cell = cells?[key];
-            if (cell?["pct"] == null) continue;
-            int pct = cell.N("pct");
-            bool charging = cell.B("charging");
-            string label = key == "headphone" ? Local("battery.max", "Battery") : Local("battery." + key, Words(key));
+            Reading("left", left);
+            Reading("right", right);
+        }
+        Reading("headphone", cells?["headphone"]?["pct"]?.GetValue<int>());
+        Reading("case", cells?["case"]?["pct"]?.GetValue<int>());
+
+        void Reading(string key, int? percent)
+        {
+            if (percent is not int pct) return;
+            string label = key switch
+            {
+                "buds" => "AirPods", "headphone" => "AirPods Max",
+                _ => Local("battery." + key, Words(key))
+            };
             var text = Local("battery.pct", "{pct}%").Replace("{pct}", pct.ToString());
-            var reading = Stack(true, 5, Label(label, opacity: .56), new BatteryGlyph(pct, charging), Label(text));
-            AutomationProperties.SetName(reading, $"{label} {text}" + (charging ? " " + Local("battery.charging", "Charging") : ""));
-            if (cell.B("optimized")) ToolTipService.SetToolTip(reading, T("Optimized Charge Limit"));
+            FrameworkElement symbol = key == "headphone" ? Icon("\uE7F6", 15) : new BatteryGlyph(key);
+            var reading = Stack(true, 5, symbol, Label(text));
+            reading.Opacity = .65;
+            AutomationProperties.SetName(reading, $"{label} {text}");
+            ToolTipService.SetToolTip(reading, (cells?[key]).B("optimized") ? T("Optimized Charge Limit") : label);
             _batteryStrip.Children.Add(reading);
         }
         bool show = _batteryStrip.Children.Count > 0;

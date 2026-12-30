@@ -90,26 +90,8 @@ public sealed partial class Dashboard
         string command = status switch { "connected" => "disconnect", "attachFailed" => "reconnect", _ => "connect" };
         var button = ActionButton(Local("home." + command, Words(command)), () => Send(new { type = command, id }));
         button.IsEnabled = status is not ("connecting" or "reconnecting" or "disconnecting");
+        button.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
         return button;
-    }
-
-    private static Grid SlidersIcon()
-    {
-        var grid = new Grid { Width = 18, Height = 18 };
-        foreach (var (x, y) in new[] { (5, 3), (12, 9), (7, 15) })
-        {
-            var line = new Border { Height = 1.25, CornerRadius = new(1), VerticalAlignment = VerticalAlignment.Top,
-                Margin = new(0, y - .625, 0, 0) };
-            var knob = new Border { Width = 4.5, Height = 4.5, CornerRadius = new(2.25),
-                VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left,
-                Margin = new(x - 2.25, y - 2.25, 0, 0) };
-            void Update() => line.Background = knob.Background = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
-            grid.Loaded += (_, _) => Update();
-            grid.ActualThemeChanged += (_, _) => Update();
-            grid.Children.Add(line);
-            grid.Children.Add(knob);
-        }
-        return grid;
     }
 
     private void Links(string id, params (string Title, string Glyph, bool Show)[] items)
@@ -121,7 +103,7 @@ public sealed partial class Dashboard
             if (rows.Children.Count > 0) rows.Children.Add(new Border { Height = 1, Margin = new(54,0,0,0),
                 Background = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"] });
             var link = Chevron(T(title), () => Navigate(new("Device", id, title)));
-            var caption = Stack(true, 16, glyph == "sliders" ? SlidersIcon() : Icon(glyph, 18), Label(T(title)));
+            var caption = Stack(true, 16, Icon(glyph, 18), Label(T(title)));
             caption.Margin = new(20,0,42,0);
             caption.IsHitTestVisible = false;
             rows.Children.Add(new Grid { MinHeight = 56, Children = { link, caption } });
@@ -200,45 +182,32 @@ public sealed partial class Dashboard
         finally { _dialog = null; }
     }
 
-    private static FrameworkElement ModeIcon(string mode, ToggleButton owner)
+    // One filled path inherits the button's foreground in every visual state.
+    private static PathIcon ModeIcon(string mode)
     {
-        var icon = new Grid { Height = 24, Width = 26, HorizontalAlignment = HorizontalAlignment.Center };
-        if (mode == "off")
+        const string person = "M7.6,12 A4.4,4.4 0 1 1 16.4,12 A4.4,4.4 0 1 1 7.6,12 Z " +
+            "M3.3,22 C4,15.3 20,15.3 20.7,22 Q20.8,23.5 19.1,23.5 H4.9 Q3.2,23.5 3.3,22 Z ";
+        const string arc = "M2,15 A10.65,10.65 0 1 1 22,15 A1.15,1.15 0 0 1 19.9,14 " +
+            "A8.4,8.4 0 1 0 4.1,14 A1.15,1.15 0 0 1 2,15 Z";
+        const string star = "M18,0 Q18.6,0 18.9,2.1 Q19.2,4.2 22,4.5 Q24,5.1 22,5.7 Q19.1,6 18.9,8.2 " +
+            "Q18,12 17.2,8.2 Q16.9,6 14.2,5.7 Q12.2,5.1 14.2,4.5 Q16.8,4.2 17.2,2.1 Q17.5,0 18,0 Z " +
+            "M10,1 Q10.4,3.3 12.6,3.6 Q10.4,4 10,6.2 Q9.5,4 7.4,3.6 Q9.6,3.2 10,1 Z";
+        const string power = "M10.8,1.7 A1.2,1.2 0 0 1 13.2,1.7 V10.4 A1.2,1.2 0 0 1 10.8,10.4 Z " +
+            "M6,3.5 A1.2,1.2 0 0 1 7.3,5.5 A8.5,8.5 0 1 0 16.7,5.5 A1.2,1.2 0 0 1 18,3.5 A10.9,10.9 0 1 1 6,3.5 Z";
+        string shape = mode switch
         {
-            icon.Children.Add(Icon("\uE7E8", 21));
-            return icon;
-        }
-        var person = Icon("\uE77B", 15);
-        person.Margin = new(0,6,0,0);
-        icon.Children.Add(person);
-        if (mode == "adaptive")
-        {
-            var spark = Label("✦", 12);
-            spark.HorizontalAlignment = HorizontalAlignment.Right;
-            spark.VerticalAlignment = VerticalAlignment.Top;
-            spark.Margin = new(0,-4,0,0);
-            icon.Children.Add(spark);
-        }
-        else
-        {
-            var arc = new Microsoft.UI.Xaml.Shapes.Path
+            "off" => power,
+            "adaptive" => person + star,
+            "transparency" => person + string.Concat(Enumerable.Range(0, 11).Select(i =>
             {
-                StrokeThickness = 1.65, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
-                Data = new PathGeometry { Figures = { new PathFigure { StartPoint = new(3,14),
-                    Segments = { new BezierSegment { Point1 = new(-1,-2), Point2 = new(27,-2), Point3 = new(23,14) } } } } }
-            };
-            void MatchForeground() => arc.Stroke = owner.Foreground;
-            arc.Loaded += (_, _) => MatchForeground();
-            owner.RegisterPropertyChangedCallback(Control.ForegroundProperty, (_, _) => MatchForeground());
-            owner.ActualThemeChanged += (_, _) => MatchForeground();
-            if (mode == "transparency")
-            {
-                arc.StrokeDashArray = new DoubleCollection { .25, 2.1 };
-                arc.StrokeDashCap = PenLineCap.Round;
-            }
-            icon.Children.Add(arc);
-        }
-        return icon;
+                double angle = (i - 5) * .38;
+                double x = 12 + 9.8 * Math.Sin(angle), y = 11.6 - 9.8 * Math.Cos(angle);
+                return FormattableString.Invariant($"M{x-1.22:F2},{y:F2} a1.22,1.22 0 1 0 2.44,0 a1.22,1.22 0 1 0 -2.44,0 Z ");
+            })),
+            _ => person + arc
+        };
+        return (PathIcon)Microsoft.UI.Xaml.Markup.XamlReader.Load(
+            $"<PathIcon xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' Width='24' Height='24' Data='{shape}'/>");
     }
 
     private void ModeSelector(JsonObject device, JsonObject state, string[] modes, bool cycle, bool live)
@@ -264,7 +233,7 @@ public sealed partial class Dashboard
             var label = Label(caption, 13);
             label.TextWrapping = TextWrapping.Wrap;
             label.TextAlignment = TextAlignment.Center;
-            button.Content = cycle ? label : Stack(false, 5, ModeIcon(mode, button), label);
+            button.Content = cycle ? label : Stack(false, 5, ModeIcon(mode), label);
             AutomationProperties.SetName(button, caption);
             button.Click += (_, _) =>
             {
@@ -297,11 +266,28 @@ public sealed partial class Dashboard
         var host = d["host"];
         bool max = d.S("art") == "max";
         var pageTitle = Label(section == "" ? d.S("name") : T(section), 22, true);
-        var heading = Stack(false, 4, pageTitle);
-        if (current != null && d.S("conn") == "connected")
+        FrameworkElement heading;
+        if (section.Length == 0)
         {
-            heading.Children.Add(LiveSubtitle(Label(T("Connected"), opacity: .68)));
-            UpdateCharges();
+            var status = ConnectionStatus(d);
+            var title = Row(pageTitle, status, 12);
+            title.HorizontalAlignment = HorizontalAlignment.Left;
+            var identity = Stack(false, 4, title);
+            if (current != null && d.S("conn") == "connected")
+            {
+                identity.Children.Add(LiveSubtitle(Label("")));
+                UpdateCharges();
+            }
+            heading = Row(identity, ConnectionButton(d));
+        }
+        else
+        {
+            var back = ActionButton(Icon("\uE72B", 16), Back);
+            back.Style = (Style)Application.Current.Resources["SubtleButtonStyle"];
+            back.Width = back.Height = 36;
+            back.Padding = new(0);
+            AutomationProperties.SetName(back, T("Back"));
+            heading = Stack(true, 8, back, pageTitle);
         }
         heading.Margin = new(0,0,0,10);
         AppendRow(heading);
@@ -336,7 +322,7 @@ public sealed partial class Dashboard
                     ("Hearing Health", "\uF270", Has("hearingAid") && state.B("hearingAidEnrolled")),
                     ("Controls & Gestures", "\uE815", Has("listeningMode") || state["muteTwice"] != null),
                     ("Accessibility", "\uE776", Has("pressSpeed") || Has("holdDuration") || Has("oneBudAnc") || Has("toneVolume") || state["swipe"] != null));
-                Links(id, ("Battery", "\uE83F", true), ("Advanced", "sliders", true));
+                Links(id, ("Battery", "\uE83F", true), ("Advanced", "\uE90F", true));
                 var info = Stack(false, 0);
                 void Field(string key, string value)
                 {
@@ -349,8 +335,9 @@ public sealed partial class Dashboard
                 Field("Model Number", d.S("number"));
                 Field("Serial Number", current.S("serial"));
                 Field("Version", current.S("firmware"));
-                AppendRow(Card(info, 16));
-                var buttons = Stack(true, 8, ActionButton(T("Forget This Device…"), () => EditDevice(d, true)), ConnectionButton(d));
+                info.Margin = new(20, 0, 20, 0);
+                AppendRow(Card(info, 0));
+                var buttons = Stack(true, 8, ActionButton(T("Forget This Device…"), () => EditDevice(d, true)));
                 buttons.HorizontalAlignment = HorizontalAlignment.Right;
                 AppendRow(buttons);
                 break;
@@ -432,21 +419,24 @@ public sealed partial class Dashboard
                 Toggle("chargeLimit", "Optimized Charge Limit", "AirPods can learn from your daily usage and determine when to charge to an optimized limit and when to allow for full charge. This limit adapts to your daily usage and preserves your battery lifespan over time.");
                 break;
             case "Advanced":
+                if (d.B("seamless"))
+                    Add("Seamless Connection", Choice(["off", "standard", "active"],
+                        d.B("seamlessOff") ? "off" : host.B("reconnectOnPlayback") ? "active" : "standard",
+                        value => Send(new { type = "setHostSetting", id, name = "seamlessMode", value }),
+                        mode => mode == "off" ? Local("nc.off", "Off") : T(Words(mode))), offline: true,
+                        subtitle: T("Switch audio between two connected devices when playback starts. Active also reconnects this PC when you play media after switching to a third device.")
+                            + " " + T("Changes to or from Off take effect the next time you connect."));
+                HostSwitch("lowLatency", "Low Audio Latency");
+                HostSwitch("lowLatencyMic", "Low Microphone Latency");
                 if (!Has("noStereoMic") || Has("hdVoice"))
                     Add("Microphone Mode", Choice(["standard", "voiceIsolation", "wideSpectrum"], host.S("micMode"),
                         value => Send(new { type = "setHostSetting", id, name = "micMode", value }), key => Local("mic." + key, Words(key))), offline: true);
+                if (Has("hdVoice")) HostSwitch("hdVoice", "HD Voice");
                 if (Has("conversationAwareness")) Add("Lower Media Volume To", Percent(host.N("duckPercent"),
                     value => Send(new { type = "setHostSetting", id, name = "duckPercent", value }), 10, 90), offline: true);
-                foreach (var (name, title) in new[] { ("lowLatency", "Low Audio Latency"), ("lowLatencyMic", "Low Microphone Latency"),
-                    ("hdVoice", "HD Voice"), ("disableHandsFree", "Disable Hands-Free Audio") })
+                HostSwitch("disableHandsFree", "Disable Hands-Free Audio");
+                void HostSwitch(string name, string title)
                 {
-                    if (name == "disableHandsFree" && d.B("seamless"))
-                        Add("Seamless Connection", Choice(["standard", "active"],
-                            host.B("reconnectOnPlayback") ? "active" : "standard",
-                            mode => Send(new { type = "setHostSetting", id, name = "reconnectOnPlayback", value = mode == "active" }),
-                            mode => T(mode == "active" ? "Active" : "Standard")), offline: true,
-                            subtitle: T("Switch audio between two connected devices when playback starts. Active also reconnects this PC when you play media after switching to a third device."));
-                    if (name == "hdVoice" && !Has("hdVoice")) continue;
                     var toggle = Switch(host.B(name), value => Send(new { type = "setHostSetting", id, name, value }));
                     toggle.IsEnabled = name != "disableHandsFree" || !d.B("handsFreeApplying");
                     string? detail = name switch
