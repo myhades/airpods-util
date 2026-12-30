@@ -6,47 +6,10 @@ namespace AirPodsUtility.Service;
 // AAP connected-host reports use network order; source reports and routing destinations use HCI order.
 internal static partial class SmartRouting
 {
-    internal readonly record struct Hosts(ulong Peer, bool Third, int LocalState, byte LocalFlags, byte PeerFlags, bool Incoming);
-
     internal static ulong OtherHost(ReadOnlySpan<byte> report, ulong local) => ReadHosts(report, local).Peer;
 
-    internal static Hosts ReadHosts(ReadOnlySpan<byte> report, ulong local)
-    {
-        if (local == 0 || report.Length < 9 || !report.StartsWith("\x04\0\x04\0\x2E\0"u8) ||
-            report[8] is < 1 or > 4 || report.Length != 9 + report[8] * 8) return default;
-        int localState = -1, established = 0;
-        int joining = 0;
-        ulong peer = 0;
-        byte localFlags = 0, peerFlags = 0;
-        for (int i = 9; i < report.Length; i += 8)
-        {
-            ulong address = BinaryPrimitives.ReadUInt64BigEndian(report[i..]) >> 16;
-            if (address is 0 or 0xFFFFFFFFFFFF || report[i + 6] > 2) return default;
-            for (int j = 9; j < i; j += 8)
-                if (report[j..(j + 6)].SequenceEqual(report[i..(i + 6)])) return default;
-            byte state = report[i + 6];
-            if (state == 1) joining++;
-            if (state == 2) established++;
-            if (address == local)
-            {
-                localState = state;
-                localFlags = report[i + 7];
-            }
-            else if (state == 2)
-            {
-                peer = address;
-                peerFlags = report[i + 7];
-            }
-        }
-        // Never address a pending host or an ambiguous three-way link.
-        bool dual = joining == 0 && localState == 2 && established == 2;
-        // An offline history entry is not a third source. A manual selection
-        // can also interrupt a sole player while there is still a free slot.
-        bool incoming = joining == 1 && established == 1 && localState == 2 && (localFlags & 6) == 6;
-        bool third = report[8] >= 3 && localState >= 0 &&
-            (joining != 0 || established > 2 || localState == 0);
-        return new(dual ? peer : 0, third, localState, localFlags, peerFlags, incoming);
-    }
+    internal static TiPiTable.Snapshot ReadHosts(ReadOnlySpan<byte> report, ulong local) =>
+        local == 0 ? default : TiPiTable.Read(report).Describe(local);
 
     // 1 = ordinary remote loss, 2 = require a new verified proximity report.
     // 0x14 by itself does not identify a third host, even during playback.

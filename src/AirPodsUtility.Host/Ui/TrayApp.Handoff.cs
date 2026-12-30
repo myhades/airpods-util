@@ -14,12 +14,12 @@ internal sealed partial class TrayApp
 
     private async void KeepDisplacedPlayer(ulong address, ulong peer, Task<nint> player, long movedAt)
     {
-        _ = AapSession.FinishTransportAsync(_displaced.Player, 0);
+        _ = PlaybackGuard.FinishTransportAsync(_displaced.Player, 0);
         _displaced = (address, peer, player, movedAt);
         await Task.Delay(13_000);
         if (_displaced.Player != player) return;
         _displaced = default;
-        await AapSession.FinishTransportAsync(player, 0);
+        await PlaybackGuard.FinishTransportAsync(player, 0);
     }
 
     private void OnMoved(AapSession pair, ulong peer) => _ui.Post(_ =>
@@ -130,7 +130,7 @@ internal sealed partial class TrayApp
                 {
                     var captured = transport;
                     transport = default;
-                    resumed = await AapSession.FinishTransportAsync(captured.Player, captured.MovedAt);
+                    resumed = await PlaybackGuard.FinishTransportAsync(captured.Player, captured.MovedAt);
                 }
                 if (resumed == 0)
                 {
@@ -166,7 +166,7 @@ internal sealed partial class TrayApp
             finally
             {
                 pair.TakingBack = false;
-                _ = AapSession.FinishTransportAsync(transport.Player, 0);
+                _ = PlaybackGuard.FinishTransportAsync(transport.Player, 0);
                 bool confirmed = _connections.Session == pair && pair.WindowsPlaying;
                 Log.Info("route", $"Switch back confirmed={confirmed}, owner={pair.OwnsAudio}, resumed={resumed != 0}, elapsed={Environment.TickCount64 - start} ms");
                 if (resumed != 0)

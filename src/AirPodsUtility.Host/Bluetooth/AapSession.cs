@@ -98,10 +98,11 @@ public sealed class AapSession : IAsyncDisposable
     private readonly Dictionary<int, byte[]> _lastInbound = [];
 
     /// <param name="productId">The pair's Bluetooth product ID (<see cref="LinkDevice.ProductId"/>), 0 when unknown.</param>
-    internal AapSession(ulong address, NamedPipeClientStream stream, SettingsStore settings, ushort productId)
+    internal AapSession(ulong address, NamedPipeClientStream stream, SettingsStore settings, ushort productId, PlaybackGuard? playback = null)
     {
         Address = address;
         _seamless = HostSettings.SupportsSeamless(address);
+        _playback = playback;
         _stream = stream;
         _settings = settings;
         // The AirPods send 0x1D (model) only once this PC is their active device, which can take half a minute; until
@@ -127,8 +128,7 @@ public sealed class AapSession : IAsyncDisposable
     internal volatile bool DualHost;
     internal volatile bool WindowsPlaying;
     internal volatile bool OwnsAudio;
-    private Task<nint>? _transport;
-    private long _movedAt;
+    private readonly PlaybackGuard? _playback;
 
     // Match the observed Mac cadence. Source edges publish a score, but
     // short sounds and ownership probes must not advertise a media player.
@@ -176,61 +176,8 @@ public sealed class AapSession : IAsyncDisposable
         catch (Exception e) { Log.Warn("route", $"Presence update failed: {e.Message}"); }
     }
 
-    // One observer per confirmed local playback. The arrow takes ownership
-    // of this exact observer before opening a stream can start a new one.
-    private void WatchTransport()
-    {
-        var next = Task.Run(async () =>
-        {
-            await Task.Delay(150).ConfigureAwait(false);
-            if (_life.IsCancellationRequested || !WindowsPlaying) return (nint)0;
-            return Native.apu_watch_switch(Address);
-        });
-        _ = FinishTransportAsync(Interlocked.Exchange(ref _transport, next), 0);
-    }
+    internal (Task<nint>? Player, long MovedAt) TakeTransport() => _playback?.TakeForArrow() ?? default;
 
-    // Serialize pause and cleanup/resume on the same retained player. The
-    // AAP reader must not block on a browser or on Windows media transport.
-    private Task<bool> PauseTransport()
-    {
-        var player = Interlocked.Exchange(ref _transport, null);
-        if (player == null) return Task.FromResult(false);
-        var paused = Task.Run(async () =>
-        {
-            try
-            {
-                int result = Native.apu_pause_switch(await player.ConfigureAwait(false));
-                Log.Info("route", $"Interrupted player pause={result}");
-                return result == 1;
-            }
-            catch (Exception ex) { Log.Warn("route", $"Player pause: {ex.Message}"); return false; }
-        });
-        async Task<nint> Retained()
-        {
-            await paused.ConfigureAwait(false);
-            return await player.ConfigureAwait(false);
-        }
-        // Only this read loop installs a watch. Consumers can take it once.
-        Interlocked.Exchange(ref _transport, Retained());
-        return paused;
-    }
-
-    internal (Task<nint>? Player, long MovedAt) TakeTransport() =>
-        (Interlocked.Exchange(ref _transport, null), Volatile.Read(ref _movedAt));
-
-    internal static async Task<nint> FinishTransportAsync(Task<nint>? player, long movedAt)
-    {
-        if (player == null) return 0;
-        nint resumed = 0;
-        try
-        {
-            nint watch = await player.ConfigureAwait(false);
-            int result = await Task.Run(() => Native.apu_finish_switch(watch, movedAt, out resumed)).ConfigureAwait(false);
-            if (movedAt != 0) Log.Info("route", $"Arrow resume: matched={watch != 0}, result={result}");
-        }
-        catch (Exception ex) { Log.Warn("route", $"Switch transport: {ex.Message}"); }
-        return resumed;
-    }
     internal volatile bool PrimingPlayback;
     internal volatile bool TakingBack;
     private readonly bool _seamless;
@@ -660,7 +607,6 @@ public sealed class AapSession : IAsyncDisposable
         finally
         {
             // Always: the service allows one client per channel (170), a leaked pipe fails every re-attach.
-            _ = FinishTransportAsync(Interlocked.Exchange(ref _transport, null), 0);
             _heartRateCts?.Dispose();
             await _stream.DisposeAsync().ConfigureAwait(false);
         }
@@ -690,23 +636,18 @@ public sealed class AapSession : IAsyncDisposable
                     int error = BinaryPrimitives.ReadInt32LittleEndian(_readBuffer.AsSpan(1));
                     if (error == Native.ErrorDeviceNotConnected)
                     {
-                        if (count == 6 && _seamless && _readBuffer[5] is 1 or 2 or 3 && State.Status == SessionStatus.Ready &&
-                            State.PrimaryEar == EarStatus.InEar && State.SecondaryEar == EarStatus.InEar)
-                        {
-                            long lost = Environment.TickCount64;
-                            ulong incoming = WindowsPlaying ? Handoff.InterruptedBy(lost) : 0;
-                            ReplacedBy = incoming != 0 ? incoming : _readBuffer[5] == 1 ? Handoff.Replacement(lost) : 0;
-                            Task<bool>? paused = null;
-                            if (incoming != 0)
-                            {
-                                Volatile.Write(ref _movedAt, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                                paused = PauseTransport();
-                                Log.Info("route", "Playing host displaced during peer join");
-                            }
-                            bool canReturn = _readBuffer[5] != 3 && _settings.Get(Address).ReconnectOnPlayback;
-                            if (paused != null || canReturn)
-                                RemoteLoss?.Invoke(this, canReturn ? (_readBuffer[5] == 2 ? lost : 0) : null, paused);
-                        }
+                        // An ACL loss is sufficient to stop the original player.
+                        // Evidence of the destination and Active eligibility are separate.
+                        long lost = Environment.TickCount64;
+                        byte marker = count == 6 ? _readBuffer[5] : (byte)0;
+                        var loss = Handoff.ClassifyLoss(marker, lost, WindowsPlaying,
+                            _seamless && State.Status == SessionStatus.Ready,
+                            State.PrimaryEar == EarStatus.InEar && State.SecondaryEar == EarStatus.InEar,
+                            _settings.Get(Address).ReconnectOnPlayback);
+                        ReplacedBy = loss.Destination;
+                        var paused = _playback?.Interrupt(loss.Interrupted ? Interruption.Handoff : Interruption.LinkLost);
+                        if (loss.Interrupted || loss.RecoveryAfter != null)
+                            RemoteLoss?.Invoke(this, loss.RecoveryAfter, loss.Interrupted ? paused : null);
                         Log.Warn("aap", "read: channel ended, 1167 (device not connected)");
                         return SessionEnd.LinkLost;
                     }
@@ -718,8 +659,7 @@ public sealed class AapSession : IAsyncDisposable
                     ulong peer = BinaryPrimitives.ReadUInt64LittleEndian(_readBuffer.AsSpan(1));
                     if (_seamless && DualHost && WindowsPlaying && Handoff.Manual(peer))
                     {
-                        Volatile.Write(ref _movedAt, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-                        _ = PauseTransport();
+                        _ = _playback?.Interrupt(Interruption.Handoff);
                         Moved?.Invoke(this, peer);
                     }
                     continue;
@@ -728,7 +668,7 @@ public sealed class AapSession : IAsyncDisposable
                 {
                     bool started = !WindowsPlaying && _readBuffer[1] == 1;
                     WindowsPlaying = _readBuffer[1] == 1;
-                    if (started && _seamless) WatchTransport();
+                    if (started) _ = _playback?.Refresh();
                     _ = ReportPresenceAsync();
                     continue;
                 }
@@ -858,7 +798,7 @@ public sealed class AapSession : IAsyncDisposable
             if (previous != (Handoff.RemotePlaying ? Handoff.Remote : 0)) Changed?.Invoke(DeviceChange.Connection);
             if (destination != 0)
             {
-                Volatile.Write(ref _movedAt, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                _ = _playback?.Interrupt(Interruption.Handoff);
                 Moved?.Invoke(this, destination);
             }
         }

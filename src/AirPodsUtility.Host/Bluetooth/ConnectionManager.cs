@@ -64,6 +64,17 @@ public sealed class ConnectionManager : IAsyncDisposable
     private readonly Dictionary<ulong, IdleReason> _idle = [];
     private readonly Dictionary<ulong, TaskCompletionSource> _linkDownWaits = [];
     private AapSession? _session;
+    private PlaybackGuard? _player;
+
+    internal PlaybackGuard? PlayerFor(ulong address) =>
+        Volatile.Read(ref _player) is { } player && player.Address == address ? player : null;
+
+    // _gate serializes owners. A control-channel retry keeps the player.
+    private void ReleasePlayer()
+    {
+        Interlocked.Exchange(ref _player, null)?.Dispose();
+    }
+
     // Closed session still shown during an automatic re-attach after no initial report; set only under the gate.
     private AapSession? _reattaching;
     private long _retrySerial;
@@ -247,6 +258,14 @@ public sealed class ConnectionManager : IAsyncDisposable
             Volatile.Write(ref _pendingDisconnect, new PendingDisconnect(address, done.Task));
             RemoveRetryLocked(address);
             linkDown = WaitForLinkDown(address);
+            if (PlayerFor(address) is { } player)
+            {
+                // Capture before removing the endpoint, including a player
+                // started since the last source event.
+                await player.Refresh().ConfigureAwait(false);
+                await player.Interrupt(Interruption.Disconnect).ConfigureAwait(false);
+                ReleasePlayer();
+            }
             SetIdle(address, IdleReason.UserDisconnected, "user disconnect");
             _renderReturns[address] = new CancellationTokenSource();
             resume = _renderReturns[address].Token;
@@ -368,6 +387,7 @@ public sealed class ConnectionManager : IAsyncDisposable
         try
         {
             _disposed = true;
+            ReleasePlayer();
             foreach (var resume in _renderReturns.Values)
             {
                 resume.Cancel();
@@ -466,6 +486,7 @@ public sealed class ConnectionManager : IAsyncDisposable
         Log.Info("conn", $"link {Mac.Format(address)} {(up ? "up" : "down")}");
         if (!up)
         {
+            _ = PlayerFor(address)?.Interrupt(Interruption.LinkLost);
             lock (_idleLock)
             {
                 if (_linkDownWaits.Remove(address, out TaskCompletionSource? wait))
@@ -509,6 +530,7 @@ public sealed class ConnectionManager : IAsyncDisposable
                     }
                     await DetachLocked("link down").ConfigureAwait(false);
                 }
+                if (PlayerFor(address) != null) ReleasePlayer();
                 AttachOtherUpLocked(address);
                 return;
             }
@@ -745,7 +767,12 @@ public sealed class ConnectionManager : IAsyncDisposable
         Log.Info("conn", $"attach {Mac.Format(address)} ({reason}): opened");
         // Before the session reads the remembered capabilities and pod-saved settings.
         CheckPairing(address);
-        var session = new AapSession(address, stream, Settings, _link.ProductId(address));
+        if (PlayerFor(address) == null)
+        {
+            ReleasePlayer();
+            Volatile.Write(ref _player, new PlaybackGuard(address));
+        }
+        var session = new AapSession(address, stream, Settings, _link.ProductId(address), _player);
         SeedHostSettings(address, session.State.ModelNumber);
         if (_reattaching is { } previous && previous.Address == address)
         {

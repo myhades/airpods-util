@@ -1,0 +1,76 @@
+using AirPodsUtility.Host.Core;
+using AirPodsUtility.Host.Ui;
+
+internal static class GuardChecks
+{
+    internal static async Task RunAsync(CancellationToken ct)
+    {
+        foreach (var first in Enum.GetValues<Interruption>())
+        {
+            int calls = 0;
+            var released = new TaskCompletionSource<nint>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var guard = new PlaybackGuard(7, id => id == 7 ? 11 : 0, handle =>
+            {
+                Interlocked.Increment(ref calls);
+                return handle == 11 ? 1 : 0;
+            }, value => released.TrySetResult(value));
+            await guard.Refresh();
+            Task<bool> pause = guard.Interrupt(first);
+            foreach (var duplicate in Enum.GetValues<Interruption>())
+                if (pause != guard.Interrupt(duplicate)) throw new InvalidOperationException("Duplicate pause");
+            guard.Dispose();
+            if (!await pause || await released.Task.WaitAsync(ct) != 11 || calls != 1)
+                throw new InvalidOperationException("Interrupted player lifetime");
+        }
+        int attempts = 0;
+        using (var guard = new PlaybackGuard(1, _ => ++attempts == 1 ? 0 : 17, p => p == 17 ? 1 : 0, _ => { }))
+        {
+            await guard.Refresh();
+            if (!await guard.Interrupt(Interruption.LinkLost) || attempts != 2)
+                throw new InvalidOperationException("Renderer was late");
+        }
+        int unrelated = 0;
+        using (var guard = new PlaybackGuard(1, _ => 0, _ => ++unrelated, _ => { }))
+        {
+            await guard.Refresh();
+            if (await guard.Interrupt(Interruption.Disconnect) || unrelated != 0)
+                throw new InvalidOperationException("No matching player");
+        }
+        using (var guard = new PlaybackGuard(1, _ => 7, _ => 1, _ => { }))
+        {
+            await guard.Refresh();
+            await guard.Interrupt(Interruption.LinkLost);
+            if (guard.TakeForArrow().Player != null) throw new InvalidOperationException("Plain loss must not resume");
+            await guard.Interrupt(Interruption.Handoff);
+            var (player, moved) = guard.TakeForArrow();
+            if (player == null || await player != 7 || moved == 0 || guard.TakeForArrow().Player != null)
+                throw new InvalidOperationException("Resume ownership");
+        }
+        var handoff = new Handoff();
+        handoff.Observe(Convert.FromHexString("040004000E0006050403020102"), true, false, 1);
+        handoff.Observe(Convert.FromHexString("040004002E0001020211223344556601000102030405060206"), true, false, 2);
+        foreach (byte marker in new byte[] { 0, 1, 2, 3, 255 })
+        foreach (bool worn in new[] { false, true })
+        foreach (bool active in new[] { false, true })
+        foreach (bool ready in new[] { false, true })
+        {
+            var loss = handoff.ClassifyLoss(marker, 3, true, ready, worn, active);
+            bool recovery = active && worn && ready && marker is 1 or 2;
+            if (loss.RecoveryAfter.HasValue != recovery ||
+                loss.Interrupted != (ready && marker is 1 or 2 or 3) ||
+                loss.Destination != (loss.Interrupted ? 0x112233445566UL : 0))
+                throw new InvalidOperationException("Destination and recovery are independent");
+        }
+        // Mac remained the owner, Windows was idle, another device joined.
+        handoff.Observe(Convert.FromHexString("040004002E0001020201020304050602051122334455660213"), false, true, 4);
+        handoff.Observe(Convert.FromHexString("040004002E00010203112233445566021301020304050600052122232425260100"), false, false, 5);
+        var idle = handoff.ClassifyLoss(1, 6, false, true, true, true);
+        if (idle.Destination != 0 || idle.Interrupted || idle.RecoveryAfter != 0)
+            throw new InvalidOperationException("Idle eviction is not a media handoff");
+        var gate = new MediaReturnGate();
+        gate.StreamStopped();
+        if (gate.Accept(3) || gate.Accept(3, false) || !gate.Confirming || !gate.Accept(3) || gate.Accept(3))
+            throw new InvalidOperationException("Cooldown consumed or repeated playback");
+        Console.WriteLine("Passed interruption order, late renderer, exact player, 40 loss policies and return cooldown");
+    }
+}

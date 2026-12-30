@@ -666,6 +666,43 @@ int64_t utc_ms() {
 }
 }
 
+// Wake the endpoint observer on a new session or playback edge. A callback
+// already in flight can outlive unsubscribe, so it only holds a duplicate
+// of the signal, never a pointer into managed state or the subscription.
+void* __stdcall apu_player_events_open(void* changed)
+{
+    try {
+        auto signal = std::make_shared<winrt::handle>();
+        winrt::check_bool(DuplicateHandle(GetCurrentProcess(), changed, GetCurrentProcess(),
+            signal->put(), EVENT_MODIFY_STATE, FALSE, 0));
+        std::unique_ptr<MediaWatch, decltype(&release_watch)> watch(new MediaWatch{}, release_watch);
+        watch->manager = media_manager();
+        watch->sessionsChanged = watch->manager.SessionsChanged([signal](auto const&, auto const&) {
+            SetEvent(signal->get());
+        });
+        auto sessions = watch->manager.GetSessions();
+        watch->sessions.reserve(sessions.Size());
+        for (auto const& session : sessions) {
+            try {
+                auto playing = std::make_shared<std::atomic<bool>>(is_playing(session));
+                watch->sessions.push_back({session, session.PlaybackInfoChanged(
+                    [signal, playing](auto const& sender, auto const&) {
+                        try {
+                            bool active = is_playing(sender);
+                            if (!playing->exchange(active) && active) SetEvent(signal->get());
+                        } catch (...) {}
+                    })});
+            } catch (...) {} // A session closed during enumeration.
+        }
+        return watch.release();
+    } catch (...) { return nullptr; }
+}
+
+void __stdcall apu_player_events_close(void* subscription)
+{
+    release_watch(static_cast<MediaWatch*>(subscription));
+}
+
 void* __stdcall apu_watch_switch(uint64_t address)
 {
     try {

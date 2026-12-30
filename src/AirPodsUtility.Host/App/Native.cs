@@ -635,6 +635,14 @@ internal static unsafe partial class Native
 
     [LibraryImport("airpods_native.dll")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
+    internal static partial nint apu_player_events_open(SafeWaitHandle changed);
+
+    [LibraryImport("airpods_native.dll")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
+    internal static partial void apu_player_events_close(nint subscription);
+
+    [LibraryImport("airpods_native.dll")]
+    [UnmanagedCallConv(CallConvs = [typeof(CallConvStdcall)])]
     internal static partial nint apu_watch_switch(ulong btAddress);
 
     [LibraryImport("airpods_native.dll")]

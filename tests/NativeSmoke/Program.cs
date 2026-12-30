@@ -128,7 +128,14 @@ static async Task TestChannelAsync(SettingsStore store, CancellationToken ct)
     await client.ConnectAsync(ct);
     await connected;
     client.ReadMode = PipeTransmissionMode.Message;
-    await using var session = new AapSession(1, client, store, 0);
+    var interrupted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    using var player = new PlaybackGuard(1, _ => 99, handle =>
+    {
+        if (handle == 99) interrupted.TrySetResult();
+        return 1;
+    }, _ => { });
+    await player.Refresh();
+    await using var session = new AapSession(1, client, store, 0, player);
     async Task Expect(byte[] request)
     {
         byte[] buffer = new byte[128];
@@ -167,6 +174,7 @@ static async Task TestChannelAsync(SettingsStore store, CancellationToken ct)
     var lost = session.WaitForLossAsync(session.LastInboundMs, down.Task, ct);
     await server.WriteAsync(new byte[] { ServicePipes.AapEnded, 0x8F, 4, 0, 0 }, ct);
     await session.Completion.WaitAsync(ct);
+    await interrupted.Task.WaitAsync(ct);
     if (lost.IsCompleted) throw new InvalidOperationException("Channel end alone is not link loss");
     down.SetResult();
     if (!await lost) throw new InvalidOperationException("Missed confirmed link loss");
@@ -317,6 +325,7 @@ try
             throw new InvalidOperationException("Offline preferences did not round-trip");
     }
     DidChecks.Run();
+    await GuardChecks.RunAsync(timeout.Token);
     await TestPlaybackAsync(timeout.Token);
     await TestChannelAsync(store, timeout.Token);
     Console.WriteLine("Passed offline settings, microphone and independent tray/overlay preferences");

@@ -7,37 +7,38 @@ namespace AirPodsUtility.Host.Ui;
 // notification sounds, unavailable snapshots or an existing video as intent.
 internal sealed class MediaReturnGate(bool interrupted = false)
 {
-    // A renderer often migrates hundreds of ms after endpoint removal.
-    // Empty snapshots in this gap do not count as a new play edge.
+    // A renderer often migrates after endpoint removal. Ignore the teardown
+    // gap, then require either a stopped standby stream or two idle snapshots.
+    private enum Phase { WaitingForIdle, IdleSample, Armed, Confirming }
+    private Phase _phase;
     internal bool CanSample(long elapsed) => !interrupted || elapsed >= 1200;
-    private int _idle, _playing;
-    private bool _armed;
-    internal bool Confirming => _armed && _playing == 1;
+    internal bool Confirming => _phase == Phase.Confirming;
+    internal void StreamStopped() => _phase = Phase.Armed;
 
     internal bool Accept(int intent, bool nearby = true)
     {
-        if (intent == 3)
+        if (intent == 3 && Confirming && nearby)
         {
-            _idle = 0;
-            if (!_armed) return false;
-            // Keep the edge pending while waiting for the first post-loss
-            // proximity report. Recheck the actual player before dialing.
-            if (_playing == 0) { _playing = 1; return false; }
-            if (!nearby) return false;
-            _armed = false;
+            _phase = Phase.WaitingForIdle;
             return true;
         }
-        _playing = 0;
-        if (intent < 0) _armed = false;
-        _idle = intent is 0 or 1 ? Math.Min(_idle + 1, 2) : 0;
-        if (_idle >= 2) _armed = true;
+        _phase = (intent, _phase) switch
+        {
+            (< 0, _) => Phase.WaitingForIdle,
+            (3, Phase.Armed or Phase.Confirming) => Phase.Confirming,
+            (_, Phase.Armed or Phase.Confirming) => Phase.Armed,
+            (0 or 1, Phase.IdleSample) => Phase.Armed,
+            (0 or 1, _) => Phase.IdleSample,
+            _ => Phase.WaitingForIdle,
+        };
         return false;
     }
 }
 
 internal sealed partial class TrayApp
 {
-    private CancellationTokenSource? _returnWatch;
+    private sealed record ReturnWatch(ulong Address, CancellationTokenSource Stop);
+    private ReturnWatch? _returnWatch;
     private long _manualDisconnectAt = -60_000;
     private long _lastReturnAt = -12_000;
     private StandbyOutput? _standby;
@@ -46,7 +47,11 @@ internal sealed partial class TrayApp
     private long _lastPrepareAt = -10_000;
     private StandbyOutput? _retiring;
 
-    private void CancelMediaReturn() => _returnWatch?.Cancel();
+    private void CancelMediaReturn(ulong? address = null)
+    {
+        if (_returnWatch is { } watch && (address == null || address == watch.Address))
+            watch.Stop.Cancel();
+    }
 
     private Task CloseStandbyAsync()
     {
@@ -359,8 +364,9 @@ internal sealed partial class TrayApp
         long lost = Environment.TickCount64;
         if (_exiting || !_settings.Get(address).ReconnectOnPlayback || _connecting.Count != 0 || lost - _manualDisconnectAt < 30_000) return;
         CancelMediaReturn();
-        using var watch = _returnWatch = new CancellationTokenSource();
-        var ct = watch.Token;
+        using var stop = new CancellationTokenSource();
+        var watch = _returnWatch = new(address, stop);
+        var ct = stop.Token;
         try
         {
             var gate = new MediaReturnGate(interrupted);
@@ -408,13 +414,13 @@ internal sealed partial class TrayApp
                 }
                 if (!output.Active)
                 {
-                    gate.Accept(0);
-                    if (elapsed >= 300) gate.Accept(0);
+                    if (elapsed >= 300) gate.StreamStopped();
+                    else gate.Accept(0);
                     activeSince = 0;
                     await output.Started.WaitAsync(elapsed < 300 || (paused != null && elapsed < 4000) ? 150 : nearby ? 2000 : 200, ct);
                     continue;
                 }
-                if (activeSince == 0)
+                if (activeSince != output.StartedAt)
                 {
                     activeSince = output.StartedAt;
                     Log.Info("standby", "Render stream opened");
@@ -428,9 +434,10 @@ internal sealed partial class TrayApp
                     bool confirming = gate.Confirming && (nearby || deadline);
                     int intent = await Task.Run(() => confirming
                         ? Native.apu_return_intent(out player) : Native.apu_audio_intent(0), ct);
-                    bool ready = gate.Accept(intent, nearby);
-                    if ((ready && Environment.TickCount64 - _lastReturnAt >= 6000) ||
-                        (deadline && confirming && intent == 3))
+                    // A cooldown may delay a return, but must not consume
+                    // the playback edge and strand a player on standby.
+                    bool ready = gate.Accept(intent, nearby && Environment.TickCount64 - _lastReturnAt >= 6000);
+                    if (ready || (deadline && confirming && intent == 3))
                     {
                         bool connect = ready && !deadline;
                         if (await Task.Run(() => Native.apu_standby_route(address, connect ? 3 : 0), ct) != 2) return;

@@ -268,7 +268,7 @@ internal sealed partial class TrayApp : ApplicationContext
         }
         if (up)
         {
-            _ui.Post(_ => CancelMediaReturn(), null);
+            _ui.Post(_ => CancelMediaReturn(address), null);
             lock (_linkLock)
             {
                 if (_linkWaits.Remove(address, out TaskCompletionSource? wait))
@@ -396,8 +396,13 @@ internal sealed partial class TrayApp : ApplicationContext
                 }
                 else if (active == false && _connectedAddress == address)
                 {
-                    // Allow short endpoint changes (including profile transitions).
+                    if (ct.IsCancellationRequested || _exiting || _session?.Address != address) return;
+                    // The renderer is already gone. Only debounce the visible
+                    // status during profile transitions, never the player.
+                    _ = _connections.PlayerFor(address)?.Interrupt(Interruption.OutputLost);
                     active = await playback.WaitAsync(address, true, TimeSpan.FromMilliseconds(400), ct);
+                    if (active == true && !ct.IsCancellationRequested)
+                        _ = _connections.PlayerFor(address)?.Refresh();
                 }
                 if (ct.IsCancellationRequested || _exiting || _session?.Address != address) return;
                 bool wasChecking = _checkingPlayback;
@@ -409,6 +414,7 @@ internal sealed partial class TrayApp : ApplicationContext
                     Log.Info("playback", $"{Mac.Format(address)}: render active={available}");
                     if (available)
                     {
+                        _ = _connections.PlayerFor(address)?.Refresh();
                         await RestoreOutputAsync(address);
                         if (ct.IsCancellationRequested || _exiting) return;
                         if (_passiveJoin != address)

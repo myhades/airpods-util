@@ -54,6 +54,10 @@ int32_t __stdcall apu_standby_volume(uint64_t btAddress, void* stop, void* synce
 int32_t __stdcall apu_standby_route(uint64_t btAddress, int32_t action);
 // A retained playback session must be consumed exactly once by finish_return.
 int32_t __stdcall apu_return_intent(void** player);
+// A change signal is only a wakeup. Always match playback against the
+// physical render endpoint before retaining any player.
+void* __stdcall apu_player_events_open(void* changed);
+void __stdcall apu_player_events_close(void* subscription);
 // Retain the unique playing transport on this pair. Finish consumes the handle.
 // Passing a zero handoff timestamp releases it without playing anything.
 void* __stdcall apu_watch_switch(uint64_t btAddress);

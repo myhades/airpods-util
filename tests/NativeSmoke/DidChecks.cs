@@ -71,6 +71,10 @@ internal static class DidChecks
         byte[] history = [..report, 0x31,0x32,0x33,0x34,0x35,0x36,0,1, 0x21,0x22,0x23,0x24,0x25,0x26,0,1];
         history[8] = 4;
         if (SmartRouting.OtherHost(history, pc) != mac) throw new InvalidOperationException("Four-entry dual");
+        byte[] longer = [..history, 0x41,0x42,0x43,0x44,0x45,0x46,0,1];
+        longer[8] = 5;
+        if (SmartRouting.OtherHost(longer, pc) != mac || SmartRouting.OtherHost(longer.AsSpan(0, longer.Length - 1), pc) != 0)
+            throw new InvalidOperationException("Offline history length");
         move.Observe(history, true, true, 3);
         byte[] transfer = [..third, 0x31,0x32,0x33,0x34,0x35,0x36,0,1];
         transfer[8] = 4;

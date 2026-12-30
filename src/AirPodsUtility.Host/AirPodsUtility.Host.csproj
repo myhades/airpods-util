@@ -20,6 +20,7 @@
   <ItemGroup>
     <Compile Include="../Shared/Models.cs" Link="Shared/Models.cs" />
     <InternalsVisibleTo Include="NativeSmoke" />
+    <Compile Include="..\Shared\TiPiTable.cs" Link="Shared\TiPiTable.cs" />
     <Compile Include="..\Shared\UsbIp.cs" Link="Shared\UsbIp.cs" />
     <Using Include="AirPodsUtility.Host.Core.Log" Alias="Log" />
     <Content Include="..\..\.build\native\bin\*.dll" Exclude="..\..\.build\native\bin\deepfilter.dll;..\..\.build\native\bin\webrtc_apm.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

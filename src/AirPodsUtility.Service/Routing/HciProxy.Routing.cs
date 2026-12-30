@@ -58,7 +58,7 @@ internal sealed partial class HciProxy
         if (opcode == 0x2E)
         {
             var hosts = SmartRouting.ReadHosts(packet, _localAddress);
-            link.IncomingUntil = hosts.Incoming ? Environment.TickCount64 + 2000 : 0;
+            link.IncomingUntil = hosts.Incoming ? Environment.TickCount64 + TiPiTable.IncomingMs : 0;
             ulong peer = hosts.Peer;
             long stamp = ((long)packet.Length << 24) | ((long)hosts.LocalState << 16) |
                 ((long)hosts.LocalFlags << 8) | hosts.PeerFlags;
@@ -78,7 +78,7 @@ internal sealed partial class HciProxy
             }
             // The final table before resource loss can still say Windows is connected.
             link.HandoffUntil = peer == 0 && link.Routing is { Call: false } && hosts.Third
-                ? Environment.TickCount64 + 6000 : 0;
+                ? Environment.TickCount64 + TiPiTable.SwapMs : 0;
             link.YieldedSlot = link.HandoffUntil != 0 && hosts.LocalState == 0;
             if (link.Did?.KeepHandsFreeControl == true && link.AapDevice)
                 ch.SendDualHost(peer != 0);
