@@ -16,6 +16,7 @@ EXPORTS
     apu_return_intent
     apu_finish_return
     apu_watch_switch
+    apu_pause_switch
     apu_finish_switch
     apu_audio_is_default_output
     apu_fp_set_ftz_daz

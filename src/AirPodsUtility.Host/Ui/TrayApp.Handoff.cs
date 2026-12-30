@@ -8,9 +8,23 @@ internal sealed partial class TrayApp
     private long _takeBackUntil;
     private readonly HashSet<ulong> _takingBack = [];
 
+    // A displaced ACL disposes its AAP session. Keep just the original
+    // observer inside the arrow's existing resume window, never a global player.
+    private (ulong Address, ulong Peer, Task<nint>? Player, long MovedAt) _displaced;
+
+    private async void KeepDisplacedPlayer(ulong address, ulong peer, Task<nint> player, long movedAt)
+    {
+        _ = AapSession.FinishTransportAsync(_displaced.Player, 0);
+        _displaced = (address, peer, player, movedAt);
+        await Task.Delay(13_000);
+        if (_displaced.Player != player) return;
+        _displaced = default;
+        await AapSession.FinishTransportAsync(player, 0);
+    }
+
     private void OnMoved(AapSession pair, ulong peer) => _ui.Post(_ =>
     {
-        if (_session == pair && pair.Handoff.Remote == peer && !pair.WindowsPlaying)
+        if (_session == pair && pair.Handoff.Remote == peer)
             ShowMoved(pair, peer);
     }, null);
 
@@ -61,9 +75,14 @@ internal sealed partial class TrayApp
 
     private async Task TakeBackAsync(ulong id, bool resume = false)
     {
-        if (_exiting || Find(id) == null || _connecting.Contains(id) || !_takingBack.Add(id)) return;
+        if (_exiting || Find(id) == null || !_takingBack.Add(id)) return;
         try
         {
+            if (_connecting.Contains(id))
+            {
+                if (_passiveJoin != id || _passiveConnection is not { } pending || await pending != null ||
+                    _exiting || _connections.Session?.Address != id) return;
+            }
             if (_connections.Session?.Address != id ||
                 await _connections.Playback.ReadAsync(id, CancellationToken.None) != true)
             {
@@ -75,6 +94,12 @@ internal sealed partial class TrayApp
             // Opening a silent render client here can keep the suspended
             // mixer alive. Let the original player create the new START.
             var transport = resume ? pair.TakeTransport() : default;
+            if (resume && transport.Player == null && _displaced.Address == id &&
+                pair.Handoff.Remote == _displaced.Peer && pair.DualHost)
+            {
+                transport = (_displaced.Player, _displaced.MovedAt);
+                _displaced = default;
+            }
             nint resumed = 0;
             long start = Environment.TickCount64;
             bool Current() => !_exiting && _connections.Session == pair && !pair.CallAudio && !_mic.Capturing;

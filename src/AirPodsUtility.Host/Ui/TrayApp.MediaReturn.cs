@@ -5,8 +5,11 @@ namespace AirPodsUtility.Host.Ui;
 
 // Only an idle -> media edge qualifies. Do not treat endpoint creation,
 // notification sounds, unavailable snapshots or an existing video as intent.
-internal sealed class MediaReturnGate
+internal sealed class MediaReturnGate(bool interrupted = false)
 {
+    // A renderer often migrates hundreds of ms after endpoint removal.
+    // Empty snapshots in this gap do not count as a new play edge.
+    internal bool CanSample(long elapsed) => !interrupted || elapsed >= 1200;
     private int _idle, _playing;
     private bool _armed;
     internal bool Confirming => _armed && _playing == 1;
@@ -52,12 +55,13 @@ internal sealed partial class TrayApp
         return _closing = output.CloseAsync();
     }
 
-    private ulong _returning;
+    private ulong _returning, _passiveJoin;
+    private long _lastPassiveJoin = -60_000;
     private long _returnDeadline;
 
     // The link watcher is cancelled on ACL arrival, before A2DP or ownership.
     // Keep this deadline independent and leave 300 ms for the targeted pause.
-    private async Task ReturnOnceAsync(StandbyOutput output, nint player, bool mayConnect)
+    private async Task ReturnOnceAsync(StandbyOutput output, nint player, bool mayConnect, Task? existing = null)
     {
         ulong address = output.Address;
         _returning = address;
@@ -69,7 +73,7 @@ internal sealed partial class TrayApp
             if (mayConnect && remaining > 0)
             {
                 var timer = Task.Delay(remaining);
-                var connecting = ConnectCoreAsync(address, mediaReturn: true);
+                var connecting = existing ?? ConnectCoreAsync(address, mediaReturn: true);
                 if (await Task.WhenAny(connecting, timer) == connecting) await connecting;
             }
             if (_exiting || output != _standby || !output.WasDefault) return;
@@ -187,6 +191,35 @@ internal sealed partial class TrayApp
         }
     }
 
+    // Called only after a passive reconnect has already waited six seconds.
+    // Give the peer table and renderer time to settle independently. Do not
+    // re-page a lost link or touch a user-selected output, call, or microphone.
+    private async Task<bool> WaitForPassiveRenderAsync(ulong address, CancellationToken ct)
+    {
+        var playback = _connections.Playback;
+        long until = Environment.TickCount64 + 12_000;
+        while (_connections.IsLinkUp(address) && Environment.TickCount64 < until)
+        {
+            if (await playback.WaitAsync(address, true, TimeSpan.FromMilliseconds(500), ct)) return true;
+            if (_connections.Session is not { DualHost: true } pair || pair.Address != address) continue;
+            bool Current() => !ct.IsCancellationRequested && !_exiting && _passiveJoin == address &&
+                _settings.Get(address).ReconnectOnPlayback && !_mic.Capturing && !_mic.HandsFreeInUse &&
+                _connections.Session == pair && _connections.IsLinkUp(address) && pair.DualHost &&
+                !pair.CallAudio && !pair.WindowsPlaying && !pair.TakingBack &&
+                pair.State.PrimaryEar == EarStatus.InEar && pair.State.SecondaryEar == EarStatus.InEar &&
+                _standby is { WasDefault: true, Released: false } output && output.Address == address;
+            if (!Current()) continue;
+            if (await playback.WaitAsync(address, true, TimeSpan.FromMilliseconds(1800), ct)) return true;
+            if (!Current() || !await Task.Run(() => HandsFree.ConfirmDisabled(address) &&
+                Native.apu_standby_route(address, 0) == 2 && Native.apu_audio_intent(0) == 0, ct)) continue;
+            return await playback.RepairUnpluggedAsync(address, Current, id =>
+                Native.apu_standby_route(id, 0) == 2 && Native.apu_audio_intent(0) == 0 &&
+                DefaultOutputWatcher.HasActiveRender(id) == false ? Native.apu_bt_disconnect_audio(id) : -1, ct)
+                || await playback.ReadAsync(address, ct) == true;
+        }
+        return false;
+    }
+
     private bool Eligible(AapSession? session) =>
         !_exiting && session is { DualHost: true, State.PrimaryEar: EarStatus.InEar,
             State.SecondaryEar: EarStatus.InEar } && session.Address == _connectedAddress &&
@@ -259,10 +292,67 @@ internal sealed partial class TrayApp
 
     // The service only marks remote losses of the selected dual-host link.
     // Wait for Windows to remove its old endpoint before taking the baseline.
-    private void OnRemoteDualLoss(ulong address, long requireAfter) =>
-        _ui.Post(_ => WatchMediaReturnAsync(address, requireAfter), null);
+    private void OnRemoteDualLoss(AapSession pair, long requireAfter, Task<bool>? paused)
+    {
+        bool interrupted = pair.WindowsPlaying;
+        var captured = paused == null ? default : pair.TakeTransport();
+        _ui.Post(_ =>
+        {
+            if (captured.Player != null) KeepDisplacedPlayer(pair.Address, pair.ReplacedBy, captured.Player, captured.MovedAt);
+            WatchMediaReturnAsync(pair.Address, requireAfter, interrupted, paused);
+        }, null);
+    }
 
-    private async void WatchMediaReturnAsync(ulong address, long requireAfter)
+    private Task<string?>? _passiveConnection;
+
+    // New play during profile discovery uses the same connection attempt
+    // and the same five-second budget. Never prime on link restoration itself.
+    private async Task RestoreDisplacedLinkAsync(StandbyOutput output)
+    {
+        ulong address = output.Address;
+        _lastPassiveJoin = Environment.TickCount64;
+        _passiveJoin = address;
+        Log.Info("route", "Restoring displaced link once without requesting audio");
+        var connecting = _passiveConnection = ConnectCoreAsync(address, mediaReturn: true);
+        try
+        {
+            bool media = false;
+            while (!connecting.IsCompleted && !_exiting && _standby == output && output.WasDefault &&
+                output.Restoring == null && !output.Closed && !_cancelled.Contains(address))
+            {
+                if (output.Active)
+                {
+                    nint player = 0;
+                    try
+                    {
+                        int intent = await Task.Run(() => Native.apu_return_intent(out player));
+                        if (media && intent == 3 && !connecting.IsCompleted && _standby == output &&
+                            output.WasDefault && output.Active && output.Restoring == null &&
+                            !_exiting && !_cancelled.Contains(address) && Native.apu_standby_route(address, 0) == 2)
+                        {
+                            var target = player;
+                            player = 0;
+                            Log.Info("route", "New playback during passive join");
+                            await ReturnOnceAsync(output, target, true, connecting);
+                            break;
+                        }
+                        media = intent == 3;
+                    }
+                    finally { if (player != 0) Native.apu_finish_return(player, 0); }
+                }
+                else media = false;
+                await Task.WhenAny(connecting, Task.Delay(media ? 50 : 150));
+            }
+            await connecting;
+        }
+        finally
+        {
+            _passiveConnection = null;
+            _passiveJoin = 0;
+        }
+    }
+
+    private async void WatchMediaReturnAsync(ulong address, long requireAfter, bool interrupted, Task<bool>? paused)
     {
         long lost = Environment.TickCount64;
         if (_exiting || !_settings.Get(address).ReconnectOnPlayback || _connecting.Count != 0 || lost - _manualDisconnectAt < 30_000) return;
@@ -271,7 +361,7 @@ internal sealed partial class TrayApp
         var ct = watch.Token;
         try
         {
-            var gate = new MediaReturnGate();
+            var gate = new MediaReturnGate(interrupted);
             if (!await _connections.Playback.WaitAsync(address, false, TimeSpan.FromSeconds(4), ct)) return;
             var output = _standby?.Address == address ? _standby : null;
             int route = await Task.Run(() => Native.apu_standby_route(address, 0), ct);
@@ -291,12 +381,35 @@ internal sealed partial class TrayApp
                 bool expired = !nearby && elapsed > 5000;
                 if (expired && !(output.Active && gate.Confirming)) return;
                 if (output.Closed || _standby != output) return;
+                if (!gate.CanSample(elapsed))
+                {
+                    await Task.Delay(80, ct);
+                    continue;
+                }
+                // Restore the displaced *connection* once, never request
+                // ownership. Require a vacated old peer, the original player
+                // paused, a fresh proximity report and no new local media.
+                if (paused is { IsCompletedSuccessfully: true, Result: true } && elapsed < 4000 &&
+                    nearby && _nearby.CanReturn(address, lost) && lost - _lastPassiveJoin >= 60_000)
+                {
+                    int idle = await Task.Run(() => Native.apu_audio_intent(0), ct);
+                    if (idle == 0 && await Task.Run(() => Native.apu_standby_route(address, 0), ct) == 2 &&
+                        !ct.IsCancellationRequested && !_exiting && _connecting.Count == 0 &&
+                        _settings.Get(address).ReconnectOnPlayback && _standby == output && !output.Closed &&
+                        _connections.ShownSession == null && Find(address) is { LinkUp: false } &&
+                        _nearby.CanReturn(address, lost))
+                    {
+                        await RestoreDisplacedLinkAsync(output);
+                        if (_connections.IsLinkUp(address)) return;
+                    }
+                    paused = null;
+                }
                 if (!output.Active)
                 {
                     gate.Accept(0);
                     if (elapsed >= 300) gate.Accept(0);
                     activeSince = 0;
-                    await output.Started.WaitAsync(elapsed < 300 ? 150 : nearby ? 2000 : 200, ct);
+                    await output.Started.WaitAsync(elapsed < 300 || (paused != null && elapsed < 4000) ? 150 : nearby ? 2000 : 200, ct);
                     continue;
                 }
                 if (activeSince == 0)

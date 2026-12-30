@@ -408,7 +408,8 @@ internal sealed partial class TrayApp : ApplicationContext
                     {
                         await RestoreOutputAsync(address);
                         if (ct.IsCancellationRequested || _exiting) return;
-                        ShowStatus(_session, "connected", Text("status.connected"));
+                        if (_passiveJoin != address)
+                            ShowStatus(_session, "connected", Text("status.connected"));
                     }
                     else ShowDeparture(_session);
                     MarkDirty(Dirty.Devices);

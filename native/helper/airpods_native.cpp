@@ -697,6 +697,21 @@ void* __stdcall apu_watch_switch(uint64_t address)
     } catch (...) { return nullptr; }
 }
 
+int32_t __stdcall apu_pause_switch(void* ptr)
+{
+    auto watch = static_cast<SwitchWatch*>(ptr);
+    if (!watch) return 0;
+    try {
+        winrt::check_hresult(ensure_mta());
+        auto info = watch->session.GetPlaybackInfo();
+        if (info.PlaybackStatus() == PlaybackStatus::Paused) return 1;
+        if (info.PlaybackStatus() != PlaybackStatus::Playing || !info.Controls().IsPauseEnabled()) return 0;
+        // Never send a global media key. Only the original AirPods player
+        // can be interrupted, including while its endpoint is migrating.
+        return apu_finish_return(winrt::detach_abi(GlobalSystemMediaTransportControlsSession(watch->session)), 1);
+    } catch (...) { return winrt::to_hresult(); }
+}
+
 int32_t __stdcall apu_finish_switch(void* ptr, int64_t movedAt, void** resumed)
 {
     *resumed = nullptr;

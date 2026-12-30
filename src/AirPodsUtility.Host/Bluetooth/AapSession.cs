@@ -143,6 +143,32 @@ public sealed class AapSession : IAsyncDisposable
         _ = FinishTransportAsync(Interlocked.Exchange(ref _transport, next), 0);
     }
 
+    // Serialize pause and cleanup/resume on the same retained player. The
+    // AAP reader must not block on a browser or on Windows media transport.
+    private Task<bool> PauseTransport()
+    {
+        var player = Interlocked.Exchange(ref _transport, null);
+        if (player == null) return Task.FromResult(false);
+        var paused = Task.Run(async () =>
+        {
+            try
+            {
+                int result = Native.apu_pause_switch(await player.ConfigureAwait(false));
+                Log.Info("route", $"Interrupted player pause={result}");
+                return result == 1;
+            }
+            catch (Exception ex) { Log.Warn("route", $"Player pause: {ex.Message}"); return false; }
+        });
+        async Task<nint> Retained()
+        {
+            await paused.ConfigureAwait(false);
+            return await player.ConfigureAwait(false);
+        }
+        // Only this read loop installs a watch. Consumers can take it once.
+        Interlocked.Exchange(ref _transport, Retained());
+        return paused;
+    }
+
     internal (Task<nint>? Player, long MovedAt) TakeTransport() =>
         (Interlocked.Exchange(ref _transport, null), Volatile.Read(ref _movedAt));
 
@@ -181,7 +207,7 @@ public sealed class AapSession : IAsyncDisposable
         catch (ObjectDisposedException) { }
     }
 
-    internal event Action<ulong, long>? RemoteDualLoss;
+    internal event Action<AapSession, long, Task<bool>?>? RemoteDualLoss;
 
     /// <summary>At most one per inbound packet or command; never raised when nothing changed.</summary>
     public event Action<DeviceChange>? Changed;
@@ -622,14 +648,33 @@ public sealed class AapSession : IAsyncDisposable
                             State.PrimaryEar == EarStatus.InEar && State.SecondaryEar == EarStatus.InEar)
                         {
                             long lost = Environment.TickCount64;
-                            ReplacedBy = _readBuffer[5] == 1 ? Handoff.Replacement(lost) : 0;
-                            RemoteDualLoss?.Invoke(Address, _readBuffer[5] == 2 ? lost : 0);
+                            ulong incoming = WindowsPlaying ? Handoff.InterruptedBy(lost) : 0;
+                            ReplacedBy = incoming != 0 ? incoming : _readBuffer[5] == 1 ? Handoff.Replacement(lost) : 0;
+                            Task<bool>? paused = null;
+                            if (incoming != 0)
+                            {
+                                Volatile.Write(ref _movedAt, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                                paused = PauseTransport();
+                                Log.Info("route", "Playing host displaced during third-host join");
+                            }
+                            RemoteDualLoss?.Invoke(this, _readBuffer[5] == 2 ? lost : 0, paused);
                         }
                         Log.Warn("aap", "read: channel ended, 1167 (device not connected)");
                         return SessionEnd.LinkLost;
                     }
                     Log.Warn("aap", $"read: channel ended, Win32 error {error}{(error == 0 ? " (closed by the AirPods)" : "")}");
                     return SessionEnd.Failed;
+                }
+                if (_readBuffer[0] == ServicePipes.ManualRoute && count == 9)
+                {
+                    ulong peer = BinaryPrimitives.ReadUInt64LittleEndian(_readBuffer.AsSpan(1));
+                    if (_seamless && DualHost && WindowsPlaying && Handoff.Manual(peer))
+                    {
+                        Volatile.Write(ref _movedAt, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                        _ = PauseTransport();
+                        Moved?.Invoke(this, peer);
+                    }
+                    continue;
                 }
                 if (_readBuffer[0] == ServicePipes.LocalSource && count == 2)
                 {

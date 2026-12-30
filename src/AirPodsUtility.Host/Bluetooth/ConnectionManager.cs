@@ -496,8 +496,17 @@ public sealed class ConnectionManager : IAsyncDisposable
             {
                 RemoveRetryLocked(address);
                 SetIdle(address, IdleReason.None, "link down");
-                if (_session?.Address == address)
+                if (_session is { } ending && ending.Address == address)
                 {
+                    // HCI and AAP arrive on independent pipes. Closing the reader
+                    // here can discard the already queued remote-loss reason.
+                    // Give only this Active session time to drain its final frame.
+                    if (ending.State.Status == SessionStatus.Ready && HostSettings.SupportsSeamless(address) &&
+                        Settings.Get(address).ReconnectOnPlayback && !ending.Completion.IsCompleted)
+                    {
+                        await Task.WhenAny(ending.Completion, Task.Delay(150)).ConfigureAwait(false);
+                        Log.Info("conn", $"Link down: terminal report drained={ending.Completion.IsCompleted}");
+                    }
                     await DetachLocked("link down").ConfigureAwait(false);
                 }
                 AttachOtherUpLocked(address);

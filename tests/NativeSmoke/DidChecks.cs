@@ -53,6 +53,27 @@ internal static class DidChecks
         if (SmartRouting.OtherHost(table, pc) != 0) throw new InvalidOperationException("Duplicate host");
         // The last table can show Windows as both owner and last player even
         // while a replacement host is already connecting.
+        var move = new AirPodsUtility.Host.Core.Handoff();
+        move.Observe(report, false, true, 0);
+        move.Observe(Convert.FromHexString("040004000E0006050403020102"), true, true, 1);
+        var third = Convert.FromHexString("040004002E00010003112233445566001101020304050602072122232425260100");
+        move.Observe(third, true, false, 2);
+        if (move.InterruptedBy(3) != phone || move.InterruptedBy(6002) != 0 || move.Remote != 0)
+            throw new InvalidOperationException("Third host inference");
+        third[15] = 2;
+        move.Observe(third, true, false, 4);
+        if (move.InterruptedBy(5) != 0) throw new InvalidOperationException("Idle third host");
+        third[15] = third[31] = 0;
+        move.Observe(third, true, false, 6);
+        if (move.InterruptedBy(7) != 0) throw new InvalidOperationException("Absent replacement");
+        third[31] = 1;
+        move.Observe(third, true, false, 8);
+        move.Observe(third.AsSpan(0, 29), true, false, 9);
+        if (move.InterruptedBy(10) != 0) throw new InvalidOperationException("Invalid host table");
+        move.Observe(report, true, true, 11);
+        if (move.Manual(phone) || move.Manual(pc) || !move.Manual(mac) || move.Manual(mac) ||
+            move.Remote != mac || move.RemotePlaying || move.Observe(peerAudio, false, true, 12) != 0)
+            throw new InvalidOperationException("Manual output selection before playback");
         var joining = SmartRouting.ReadHosts(Convert.FromHexString(
             "040004002E00010203212223242526000101020304050602071122334455660100"), pc);
         if (!joining.Third || joining.Peer != 0 || joining.LocalState != 2 || joining.LocalFlags != 7 ||

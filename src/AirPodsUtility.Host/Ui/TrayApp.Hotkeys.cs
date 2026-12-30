@@ -197,7 +197,11 @@ internal sealed partial class TrayApp
             _offerByAddress.TryGetValue(address, out var offer) && offer.State == OfferState.Connecting;
         bool toggle = Hotkeys.IsToggle(group);
         // Toggle during profile discovery means "finish connecting".
-        if (pending && toggle) return;
+        if (pending && toggle)
+        {
+            if (_passiveJoin == address) await TakeBackAsync(address);
+            return;
+        }
         bool connect = toggle ? !connected : group[0].EndsWith(".on", StringComparison.Ordinal);
         if (!pending && attached && (toggle || connect) &&
             _connections.Session is { State.Status: SessionStatus.Ready, State.BudRoleSeen: true } pair &&

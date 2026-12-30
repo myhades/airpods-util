@@ -30,6 +30,10 @@ static async Task TestPlaybackAsync(CancellationToken ct)
     await Task.Delay(20, ct);
     if (unchecked(StandbyOutput.StartFrameOf(10) - frame) < 1)
         throw new InvalidOperationException("Standby USB clock did not advance");
+    var migration = new MediaReturnGate(interrupted: true);
+    if (migration.CanSample(260) || !migration.CanSample(1200) || migration.Accept(3) || migration.Accept(3) ||
+        migration.Accept(0) || migration.Accept(0) || migration.Accept(3) || !migration.Accept(3))
+        throw new InvalidOperationException("Migrated renderer is not a new playback edge");
     var pending = new MediaReturnGate();
     foreach (int i in new[] { 0, 0, 3, 3, 3 })
         if (pending.Accept(i, nearby: false)) throw new InvalidOperationException("Stale proximity return");
@@ -68,6 +72,22 @@ static async Task TestPlaybackAsync(CancellationToken ct)
     active = true;
     render.Notify();
     if (!await passive || requests != 1) throw new InvalidOperationException("Missed external reconnect");
+    active = false;
+    requests = 0;
+    int released = 0;
+    bool sameLink = true;
+    var stalled = new PlaybackEndpoints(_ => active, _ => { requests++; active = true; return 0; });
+    int Release(ulong id) { if (id != address) throw new InvalidOperationException(); released++; return 0; }
+    active = null;
+    if (await stalled.RepairUnpluggedAsync(address, () => true, Release, ct, 1) || released != 0)
+        throw new InvalidOperationException("Indeterminate renderer was cycled");
+    active = false;
+    if (await stalled.RepairUnpluggedAsync(address, () => sameLink, id => { sameLink = false; return Release(id); }, ct, 1)
+        || requests != 0 || released != 1) throw new InvalidOperationException("Re-paged lost link");
+    if (!await stalled.RepairUnpluggedAsync(address, () => true, Release, ct, 1) || requests != 1 || released != 2)
+        throw new InvalidOperationException("Passive renderer recovery failed");
+    if (await stalled.RepairUnpluggedAsync(address, () => true, Release, ct, 1) || requests != 1 || released != 2)
+        throw new InvalidOperationException("Live endpoint was cycled");
     active = false;
     requests = 0;
     var retry = new PlaybackEndpoints(_ => active, _ =>

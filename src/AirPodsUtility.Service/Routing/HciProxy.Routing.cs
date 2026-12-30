@@ -81,6 +81,14 @@ internal sealed partial class HciProxy
             link.YieldedSlot = link.HandoffUntil != 0 && hosts.LocalState == 0;
             if (link.Did?.KeepHandsFreeControl == true && link.AapDevice)
                 ch.SendDualHost(peer != 0);
+            // An answer from the previous peer must never start playback
+            // against a different host, including during the no-peer gap.
+            if (link.Avdtp is { Negotiating: > 0 } pending && pending.StartRoute == link.Routing)
+            {
+                pending.StartRoute = null;
+                pending.Negotiating = 0;
+                if (pending.WindowsStreaming && !pending.Streaming) RestartGateLocked(link, ch, pending, true);
+            }
             link.Routing = null;
             if (peer == 0 || !link.AapDevice) return;
             var route = link.Routing = new RoutingState(peer)
@@ -93,6 +101,9 @@ internal sealed partial class HciProxy
                 link.Avdtp is { Streaming: true, WindowsStreaming: true };
             Log.Info("route", $"Two connected hosts confirmed. Mac label={route.MacLabel}");
             SendL2capLocked(link, ch.RemoteCid, SmartRouting.Identity(_localAddress, peer, 0, route.MacLabel));
+            // Synchronize the score without issuing another ownership claim.
+            // A new peer can be a manual route while the old stream drains.
+            route.Announced = playing;
             AnnounceLocked(link, route, playing);
             TrySetSupervisionLocked(link);
         }

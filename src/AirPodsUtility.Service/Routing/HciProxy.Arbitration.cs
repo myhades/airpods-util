@@ -4,7 +4,9 @@ internal sealed partial class HciProxy
 {
     // One exchange per new playback edge. A peer can be asleep or unable to
     // answer. Only a missing response can use the previous START path.
-    private const int ArbitrationMs = 280;
+    // A real iPhone answer took 2153 ms. This is a ceiling, not a delay:
+    // START follows a matching answer immediately. Its own timer starts later.
+    private const int ArbitrationMs = 2450;
     private uint _nextRequest = (uint)Random.Shared.Next(65536, int.MaxValue);
 
     private bool TryNegotiateLocked(Link link, AapChannel ch, AvdtpState a, RoutingState route)
@@ -131,6 +133,14 @@ internal sealed partial class HciProxy
                     WaitForNewEdgeLocked(link, ch, pending);
                 goto case SmartRouting.Kind.Takeover;
             case SmartRouting.Kind.Manual:
+                if (!CanSwitch(link, route)) return;
+                // The user explicitly picked this output, even without starting
+                // a player. Invalidate the in-flight ID before a late grant.
+                if (link.Avdtp is { Negotiating: > 0 } request && request.StartRoute == route)
+                    WaitForNewEdgeLocked(link, ch, request);
+                if (link.MediaSource == _localAddress && _localAddress != 0)
+                    ch.SendManualRoute(route.Peer);
+                goto case SmartRouting.Kind.Takeover;
             case SmartRouting.Kind.Proactive:
             case SmartRouting.Kind.Routed:
             case SmartRouting.Kind.Takeover:

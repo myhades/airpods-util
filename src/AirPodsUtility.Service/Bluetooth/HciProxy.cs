@@ -2103,6 +2103,14 @@ internal sealed class AapChannel
 
     public void SendLocalSource(bool active) => Post([Protocol.LocalSource, active ? (byte)1 : (byte)0]);
 
+    public void SendManualRoute(ulong peer)
+    {
+        var message = new byte[9];
+        message[0] = Protocol.ManualRoute;
+        BinaryPrimitives.WriteUInt64LittleEndian(message.AsSpan(1), peer);
+        Post(message);
+    }
+
     public void SendDualHost(bool active) => Post([Protocol.DualHost, active ? (byte)1 : (byte)0]);
 
     public void QueryPlayback(int id)

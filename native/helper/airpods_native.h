@@ -57,6 +57,8 @@ int32_t __stdcall apu_return_intent(void** player);
 // Retain the unique playing transport on this pair. Finish consumes the handle.
 // Passing a zero handoff timestamp releases it without playing anything.
 void* __stdcall apu_watch_switch(uint64_t btAddress);
+// Borrows the observer. Caller retains it for explicit arrow resume or cleanup.
+int32_t __stdcall apu_pause_switch(void* watch);
 int32_t __stdcall apu_finish_switch(void* watch, int64_t movedAt, void** resumed);
 int32_t __stdcall apu_finish_return(void* player, int32_t pause);
 int32_t __stdcall apu_audio_intent(uint64_t btAddress);

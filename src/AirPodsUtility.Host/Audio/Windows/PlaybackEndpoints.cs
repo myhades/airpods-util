@@ -48,6 +48,25 @@ internal sealed class PlaybackEndpoints
         }
     }
 
+    // A delayed AVDTP open can leave Windows reporting an unplugged
+    // renderer indefinitely. Only cycle the audio filter on the same live
+    // link. Recheck after the blocking call and before issuing a reconnect.
+    internal async Task<bool> RepairUnpluggedAsync(ulong address, Func<bool> current,
+        Func<ulong, int> release, CancellationToken ct, int settleMs = 700)
+    {
+        if (!current() || await ReadAsync(address, ct) != false || !current()) return false;
+        int hr = await Task.Run(() => release(address), ct).WaitAsync(ct);
+        Log.Info("playback", $"Passive link: release stale audio filter, hr=0x{hr:X8}");
+        if (hr < 0 || !current()) return false;
+        await Task.Delay(settleMs, ct);
+        if (!current()) return false;
+        bool? active = await ReadAsync(address, ct);
+        if (active != false || !current()) return active == true;
+        hr = await Task.Run(() => _request(address), ct).WaitAsync(ct);
+        Log.Info("playback", $"Passive link: restore audio filter, hr=0x{hr:X8}");
+        return await WaitAsync(address, true, TimeSpan.FromSeconds(5), ct);
+    }
+
     // A new playback edge after a handoff allows one request. ACL and AAP can both be live
     // while the render endpoint is unplugged, including after a local Disconnect.
     internal async Task<bool> EnsureAsync(ulong address, bool linked, CancellationToken ct,
