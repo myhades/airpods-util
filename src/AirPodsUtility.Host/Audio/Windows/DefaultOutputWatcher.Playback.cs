@@ -6,7 +6,32 @@ public sealed partial class DefaultOutputWatcher
 {
     // Use a worker-local enumerator, never the UI apartment's COM pointer.
     // null means Windows couldn't answer. A different default output is perfectly valid.
-    internal static unsafe bool? HasActiveRender(ulong address)
+    internal static bool? HasActiveRender(ulong address) => WithRender(address, null);
+
+    internal static unsafe int? EndpointVolume(ulong address, int? requested)
+    {
+        int? result = null;
+        WithRender(address, ptr =>
+        {
+            void* endpoint = (void*)ptr;
+            void* volume = null;
+            Guid iid = new("5CDF2C82-841E-4546-9722-0CF74078229A");
+            if (((delegate* unmanaged<void*, Guid*, uint, void*, void**, int>)Slot(endpoint, 3))
+                (endpoint, &iid, ClsctxInprocServer, null, &volume) < 0) return;
+            try
+            {
+                if (requested is >= 0 and <= 100 &&
+                    ((delegate* unmanaged<void*, float, Guid*, int>)Slot(volume, 7))(volume, requested.Value / 100f, null) < 0) return;
+                float level;
+                if (((delegate* unmanaged<void*, float*, int>)Slot(volume, 9))(volume, &level) >= 0)
+                    result = (int)Math.Round(level * 100);
+            }
+            finally { Release(volume); }
+        });
+        return result;
+    }
+
+    private static unsafe bool? WithRender(ulong address, Action<nint>? visit)
     {
         if (Native.DeviceContainer(address) is not Guid target) return null;
         int hr = CoInitializeEx(null, 0);
@@ -28,7 +53,9 @@ public sealed partial class DefaultOutputWatcher
                 if (((delegate* unmanaged<void*, uint, void**, int>)Slot(devices, 4))(devices, i, &endpoint) < 0) continue;
                 try
                 {
-                    if (RenderContainer(endpoint) == target) return true;
+                    if (RenderContainer(endpoint) != target) continue;
+                    visit?.Invoke((nint)endpoint);
+                    return true;
                 }
                 finally { Release(endpoint); }
             }

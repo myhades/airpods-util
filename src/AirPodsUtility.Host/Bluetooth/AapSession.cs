@@ -1006,6 +1006,7 @@ public sealed class AapSession : IAsyncDisposable
             lock (_stateLock)
             {
                 State.FinishInitialReport();
+                Log.Info("aap", $"Reported options: EQ={State.Equalizer.HasValue}, sleep={State.SleepDetection.HasValue}, charge limit={State.ChargeLimit.HasValue}, swipe={State.Swipe.HasValue}, interval={State.SwipeInterval.HasValue}, calls={State.MuteTwice.HasValue}, firmware={!string.IsNullOrEmpty(State.Firmware)}");
                 Changed?.Invoke(DeviceChange.InitialReport);
                 SavePodSettings(DeviceChange.InitialReport);
             }
@@ -1207,6 +1208,44 @@ public sealed class AapSession : IAsyncDisposable
         {
             Log.Warn("aap", "allow off: listening mode Transparency not written");
         }
+    }
+
+    internal async ValueTask<bool> RenameAsync(string name, CancellationToken ct)
+    {
+        if (Aap.Rename(name) is not { } packet || !await WriteMessageAsync(packet, false, ct).ConfigureAwait(false)) return false;
+        lock (_stateLock)
+        {
+            State.Name = name.Trim();
+            Changed?.Invoke(DeviceChange.Identity);
+        }
+        return true;
+    }
+
+    // Only expose controls whose current values were reported by this session.
+    internal ValueTask<bool> SetOptionAsync(string key, int value, CancellationToken ct)
+    {
+        byte[]? packet = key switch
+        {
+            "sleep" when State.SleepDetection.HasValue => Aap.Setting(Aap.SleepId, Aap.Bool(value == 1)),
+            "chargeLimit" when State.ChargeLimit.HasValue => Aap.Setting(Aap.ChargeLimitId, Aap.Bool(value == 1)),
+            "swipe" when State.Swipe.HasValue => Aap.Setting(Aap.SwipeId, Aap.Bool(value == 1)),
+            "muteTwice" when State.MuteTwice.HasValue => Aap.Setting(Aap.CallId, State.CallFlags, (byte)(value == 1 ? 2 : 3)),
+            "interval" when State.SwipeInterval.HasValue && value is >= 0 and <= 2 => Aap.Setting(Aap.SwipeIntervalId, (byte)value),
+            _ => null
+        };
+        return packet == null ? ValueTask.FromResult(false) : SendSettingAsync(packet, ct);
+    }
+
+    internal async ValueTask<bool> SetEqualizerAsync(bool enabled, byte low, byte mid, byte high, CancellationToken ct)
+    {
+        if (State.Equalizer == null || low > 100 || mid > 100 || high > 100) return false;
+        var packet = Aap.Equalizer(enabled, low, mid, high);
+        if (!await WriteAsync(packet, ct).ConfigureAwait(false)) return false;
+        lock (_stateLock)
+        {
+            if (Aap.Apply(packet, State) != DeviceChange.None) Changed?.Invoke(DeviceChange.Settings);
+        }
+        return true;
     }
 
     // Writes a 0x09 setting, then applies the same bytes as the device echo would (optimistic update).

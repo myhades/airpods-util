@@ -6,6 +6,9 @@ namespace AirPodsUtility.Host.Core;
 
 internal static unsafe partial class Native
 {
+    [LibraryImport("BluetoothApis.dll")]
+    internal static partial uint BluetoothRemoveDevice(in ulong address);
+
     public const int ErrorSuccess = 0;
     public const int ErrorInvalidParameter = 87;
     public const int ErrorMoreData = 234;

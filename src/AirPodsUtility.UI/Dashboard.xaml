@@ -34,7 +34,7 @@
                     <Thickness x:Key="NavigationViewContentGridBorderThickness">0</Thickness>
                 </NavigationView.Resources>
                 <NavigationView.MenuItems>
-                    <NavigationViewItem Content="Headphones" Tag="Headphones"><NavigationViewItem.Icon><FontIcon Glyph="&#xE7F6;"/></NavigationViewItem.Icon></NavigationViewItem>
+                    <NavigationViewItem Content="Devices" Tag="Devices"><NavigationViewItem.Icon><FontIcon Glyph="&#xE772;"/></NavigationViewItem.Icon></NavigationViewItem>
                     <NavigationViewItem Content="Hotkeys" Tag="Hotkeys"><NavigationViewItem.Icon><FontIcon Glyph="&#xE765;"/></NavigationViewItem.Icon></NavigationViewItem>
                     <NavigationViewItem Content="Settings" Tag="Settings"><NavigationViewItem.Icon><FontIcon Glyph="&#xE713;"/></NavigationViewItem.Icon></NavigationViewItem>
                 </NavigationView.MenuItems>

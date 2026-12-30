@@ -343,9 +343,36 @@ for (int i = 0; i < 2; i++)
         MessageWriter.WriteDevice(w, device, "connected", null, HostSettings.Default, PodSettings.None, true, true, MicSide.Automatic);
         w.WriteEndArray();
         w.WriteString("attached", Mac.Format(device.Address));
-        MessageWriter.WriteState(w, new DeviceState(caps, caps, PodSettings.None) { Status = SessionStatus.Ready });
+        var state = new DeviceState(caps, caps, PodSettings.None) { Status = SessionStatus.Ready };
+        Aap.Apply([4,0,4,0,0x1d,0,0,0,0,0,0, .."Test\0A3063\0Apple\0ABC\091.123.29\0v2\0rev\0updater\0left\0right\09503472\0"u8], state);
+        Aap.Apply([4,0,4,0,0x63,0,5,0,1,2,40,50,60], state);
+        Aap.Apply([4,0,4,0,0x63,0,5,0,1,1,250,0,0], state);
+        Aap.Apply(Aap.Setting(0x24,0x20,2), state);
+        Aap.Apply(Aap.Setting(0x23,0), state);
+        Aap.Apply(Aap.Setting(0x23,4), state);
+        Aap.Apply(Aap.Setting(0x25,1), state);
+        Aap.Apply(Aap.Setting(0x35,2), state);
+        Aap.Apply(Aap.Setting(0x3B,1), state);
+        if (state.Equalizer != (true,40,50,60) || state.MuteTwice != true || state.CallFlags != 0x20 || state.SwipeInterval != 0 ||
+            state.Swipe != true || state.SleepDetection != false || state.ChargeLimit != true ||
+            state.Serial != "ABC" || state.Firmware != "9B47" || Aap.Rename("猫")?[7] != 3 || Aap.Rename("a\0b") != null)
+            throw new InvalidOperationException("Device settings parser");
+        MessageWriter.WriteState(w, state);
         view.Post(writer.End());
-        view.Post("""{"type":"preview","page":"Headphones","expanded":true}""");
+        view.Post("""{"type":"preview","page":"Devices","testDevice":true}""");
+        if ((await messages.Reader.ReadAsync(timeout.Token)).Type != "device") throw new InvalidOperationException("Device navigation");
+        foreach (var section in new[] { "", "Audio & Routing", "Equalizer", "Controls & Gestures", "Accessibility", "Battery", "Windows" })
+            view.Post(JsonSerializer.Serialize(new { type = "preview", section }));
+        view.Post("""{"type":"preview","page":"Hotkeys"}""");
+        view.Post("""{"type":"preview","page":"Devices"}""");
+        var offline = writer.Begin("devices");
+        offline.WriteStartArray("devices");
+        MessageWriter.WriteDevice(offline, device, "notConnected", null, HostSettings.Default, PodSettings.None, true, true, MicSide.Automatic);
+        offline.WriteEndArray();
+        offline.WriteNull("attached");
+        view.Post(writer.End());
+        view.Post("""{"type":"preview","testOffline":true}""");
+        if ((await messages.Reader.ReadAsync(timeout.Token)).Type != "offline") throw new InvalidOperationException("Offline navigation");
         view.Post(shortcutJson);
         view.Post("""{"type":"preview","page":"Hotkeys"}""");
         view.Post("""{"type":"preview","page":"Settings"}""");

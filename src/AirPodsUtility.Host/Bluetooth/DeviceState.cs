@@ -121,7 +121,7 @@ public enum BatteryStatus : byte
 }
 
 /// <summary>One battery component; <c>default</c> = not reported / absent.</summary>
-public readonly record struct Battery(byte? Percent, BatteryStatus Status);
+public readonly record struct Battery(byte? Percent, BatteryStatus Status, bool Optimized = false);
 
 /// <summary>
 /// Settings stored on the AirPods themselves (ear detection, mic side, allow off and stem modes are per host);
@@ -216,6 +216,15 @@ public sealed class DeviceState
     internal PodSettings RememberedSettings { get; }
 
     public string? Name { get; internal set; }
+    internal string? Serial { get; set; }
+    internal string? Firmware { get; set; }
+    internal (bool Enabled, byte Low, byte Mid, byte High)? Equalizer { get; set; }
+    internal bool? SleepDetection => Flag(Aap.SleepId);
+    internal bool? ChargeLimit => Flag(Aap.ChargeLimitId);
+    internal bool? Swipe => Flag(Aap.SwipeId);
+    internal byte? SwipeInterval => _settings[Aap.SwipeIntervalId] is <= 2 and var n ? n : null;
+    internal byte CallFlags { get; set; }
+    internal bool? MuteTwice => _settings[Aap.CallId] switch { 2 => true, 3 => false, _ => null };
     public string? ModelNumber { get; internal set; }
     public string? ModelName { get; internal set; }
 

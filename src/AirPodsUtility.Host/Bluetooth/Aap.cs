@@ -22,6 +22,18 @@ internal static class Aap
     }
 
     // Control-setting ids (opcode 0x09).
+    internal const byte SwipeIntervalId = 0x23, CallId = 0x24, SwipeId = 0x25, SleepId = 0x35, ChargeLimitId = 0x3B;
+
+    internal static byte[]? Rename(string name)
+    {
+        if (string.IsNullOrWhiteSpace(name) || name.Any(char.IsControl)) return null;
+        byte[] text = Encoding.UTF8.GetBytes(name.Trim());
+        return text.Length <= 64 ? [4,0,4,0,0x1A,0,1,(byte)text.Length,0,..text] : null;
+    }
+
+    internal static byte[] Equalizer(bool enabled, byte low, byte mid, byte high) =>
+        [4,0,4,0,0x63,0,5,0,1,enabled ? (byte)2 : (byte)1,low,mid,high];
+
     public const byte MicSideId = 0x01;
     public const byte EarDetectionId = 0x0A;
     public const byte ListeningModeId = 0x0D;
@@ -112,6 +124,13 @@ internal static class Aap
         }
         switch (p[4] | (p[5] << 8))
         {
+            case 0x63:
+                if (p.Length != 13 || p[6] != 5 || p[7] != 0 || p[8] != 1 || p[9] is not (1 or 2) ||
+                    p[10] > 100 || p[11] > 100 || p[12] > 100) return DeviceChange.None;
+                var eq = (p[9] == 2, p[10], p[11], p[12]);
+                if (state.Equalizer == eq) return DeviceChange.None;
+                state.Equalizer = eq;
+                return DeviceChange.Settings;
             case 0x04:
                 return p.Length >= 7 ? ApplyBattery(p, state) : DeviceChange.None;
             case 0x06:
@@ -212,7 +231,7 @@ internal static class Aap
                 : p[offset + 3] switch
                 {
                     0x04 => new Battery(null, BatteryStatus.Disconnected),
-                    0x01 or 0x05 => new Battery(Math.Min(level, (byte)100), BatteryStatus.Charging),
+                    0x01 or 0x05 => new Battery(Math.Min(level, (byte)100), BatteryStatus.Charging, p[offset + 3] == 5),
                     0x02 => new Battery(Math.Min(level, (byte)100), BatteryStatus.Discharging),
                     _ => new Battery(Math.Min(level, (byte)100), BatteryStatus.Unknown),
                 };
@@ -275,6 +294,11 @@ internal static class Aap
                     return DeviceChange.None;
                 }
                 return state.SetSetting(id, value) | state.SetHearingAidEnabled(p[8]) ? DeviceChange.Settings : DeviceChange.None;
+            case CallId when p.Length >= 9 && p[8] is 2 or 3:
+                state.CallFlags = value;
+                return state.SetSetting(id, p[8]) ? DeviceChange.Settings : DeviceChange.None;
+            case SwipeIntervalId when value <= 2:
+            case SwipeId or SleepId or ChargeLimitId when value is 1 or 2:
             case MicSideId or EarDetectionId or PressSpeedId or HoldDurationId or OneBudAncId or ToneVolumeId
                 or PersonalizedVolumeId or ConversationAwarenessId or HearingAssistId or AllowOffId or StemModesId:
                 return state.SetSetting(id, value) ? DeviceChange.Settings : DeviceChange.None;
@@ -309,15 +333,26 @@ internal static class Aap
         ReadOnlySpan<byte> rest = p[11..];
         string name = NextString(ref rest);
         string modelNumber = NextString(ref rest);
-        if (name == state.Name && modelNumber == state.ModelNumber)
+        _ = NextString(ref rest); // manufacturer
+        string serial = NextString(ref rest);
+        string version = NextString(ref rest);
+        for (int i = 5; i < 10; i++) _ = NextString(ref rest);
+        // Field 10 is a packed build, e.g. 9503472 (0x9102F0) = 9B47.
+        string firmware = uint.TryParse(NextString(ref rest), out uint build) && build is >= 0x100000 and <= 0xFFFFFF
+            && (build & 15) == 0
+            ? $"{build >> 20}{(char)('A' + ((build >> 16) & 15))}{(build >> 4) & 0xFFF}"
+            : version;
+        if (name == state.Name && modelNumber == state.ModelNumber && state.Serial == serial && state.Firmware == firmware)
         {
             return DeviceChange.None;
         }
+        state.Serial = serial;
+        state.Firmware = firmware;
         state.Name = name;
         state.ModelNumber = modelNumber;
         AirPodsModel model = Models.FromModelNumber(modelNumber) ?? Models.Unknown;
         state.ModelName = model.Name;
-        return DeviceChange.Identity | state.SetBaseline(model.Capabilities);
+        return DeviceChange.Identity | DeviceChange.Settings | state.SetBaseline(model.Capabilities);
     }
 
     private static string NextString(ref ReadOnlySpan<byte> rest)

@@ -82,6 +82,7 @@ internal sealed class MessageWriter
         w.WriteStartObject(name);
         w.WriteNumber("pct", pct);
         w.WriteBoolean("charging", battery.Status == BatteryStatus.Charging);
+        if (battery.Optimized) w.WriteBoolean("optimized", true);
         w.WriteEndObject();
     }
 
@@ -148,7 +149,26 @@ internal sealed class MessageWriter
     /// Every device-side setting except the listening mode (fields of the "settings" message). Ear detection, mic
     /// side and allow off are per-host values (stored, set from attach on); the others are pod-saved, see <see cref="Shown"/>.
     /// </summary>
-    public static void WriteSettingFields(Utf8JsonWriter w, DeviceState s) => WriteSettingFields(w, Shown(s), s.EarDetection, s.AllowOff, s.MicSide);
+    public static void WriteSettingFields(Utf8JsonWriter w, DeviceState s)
+    {
+        WriteSettingFields(w, Shown(s), s.EarDetection, s.AllowOff, s.MicSide);
+        w.WriteString("serial", s.Serial);
+        w.WriteString("firmware", s.Firmware);
+        WriteBool(w, "sleep", s.SleepDetection);
+        WriteBool(w, "chargeLimit", s.ChargeLimit);
+        WriteBool(w, "swipe", s.Swipe);
+        WriteNumber(w, "interval", s.SwipeInterval);
+        WriteBool(w, "muteTwice", s.MuteTwice);
+        if (s.Equalizer is { } eq)
+        {
+            w.WriteStartObject("eq");
+            w.WriteBoolean("enabled", eq.Enabled);
+            w.WriteNumber("low", eq.Low);
+            w.WriteNumber("mid", eq.Mid);
+            w.WriteNumber("high", eq.High);
+            w.WriteEndObject();
+        }
+    }
 
     private static void WriteSettingFields(Utf8JsonWriter w, PodSettings pod, bool? earDetection, bool? allowOff, MicSide? micSide)
     {
@@ -274,6 +294,7 @@ internal sealed class MessageWriter
         w.WriteString("id", Mac.Format(d.Address));
         w.WriteString("name", d.Name);
         w.WriteString("model", model.Name);
+        w.WriteString("number", d.ModelNumber);
         w.WriteString("art", model.Art);
         WriteCaps(w, d.Capabilities, d.ModelNumber);
         w.WriteString("conn", conn);

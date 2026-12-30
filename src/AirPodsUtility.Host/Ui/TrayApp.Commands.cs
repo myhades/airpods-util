@@ -38,7 +38,7 @@ internal sealed partial class TrayApp
         ulong id = Mac.TryParse(m.Id, out ulong address) ? address : 0;
         // Delayed slider commits may arrive after the user switched pairs.
         if (m.Type is "setListeningMode" or "setToggle" or "setToneVolume" or "setHeartRate" or "setHearingAid"
-            or "setMicSide" or "setPressSpeed" or "setHoldDuration" or "setStemModes")
+            or "rename" or "setEqualizer" or "setInterval" or "setMicSide" or "setPressSpeed" or "setHoldDuration" or "setStemModes")
         {
             if (_connections.Session?.Address != id)
             {
@@ -51,6 +51,28 @@ internal sealed partial class TrayApp
             case "ready":
                 pane.Ready = true;
                 SendMainInit();
+                break;
+            case "forget" when id != 0 && Find(id) != null:
+                ForgetAsync(id);
+                break;
+            case "readVolume" when id != 0:
+                VolumeAsync(id, null);
+                break;
+            case "setVolume" when id != 0 && m.Value.ValueKind == JsonValueKind.Number &&
+                m.Value.TryGetInt32(out int level) && level is >= 0 and <= 100:
+                VolumeAsync(id, level);
+                break;
+            case "rename" when m.Value.ValueKind == JsonValueKind.String:
+                RunCommand((s, ct) => s.RenameAsync(m.Value.GetString()!, ct), Dirty.Settings);
+                break;
+            case "setInterval" when m.Value.ValueKind == JsonValueKind.Number && m.Value.TryGetInt32(out int interval):
+                RunCommand((s, ct) => s.SetOptionAsync("interval", interval, ct), Dirty.Settings);
+                break;
+            case "setEqualizer" when m.Value.ValueKind == JsonValueKind.Array && m.Value.GetArrayLength() == 4:
+                var bands = m.Value.EnumerateArray().Select(v =>
+                    v.ValueKind == JsonValueKind.Number && v.TryGetByte(out byte b) ? b : byte.MaxValue).ToArray();
+                if (bands[0] <= 1) RunCommand((s, ct) =>
+                    s.SetEqualizerAsync(bands[0] == 1, bands[1], bands[2], bands[3], ct), Dirty.Settings);
                 break;
             case "connect" when id != 0:
                 Connect(id);
@@ -178,7 +200,7 @@ internal sealed partial class TrayApp
         AppendField(text, "side", m.Side);
         AppendField(text, "theme", m.Theme);
         AppendField(text, "code", m.Code);
-        if (m.Value.ValueKind != JsonValueKind.Undefined)
+        if (m.Type != "rename" && m.Value.ValueKind != JsonValueKind.Undefined)
         {
             AppendField(text, "value", m.Value.GetRawText());
         }
@@ -411,10 +433,33 @@ internal sealed partial class TrayApp
         SendDevices(force: true);
     }
 
+    private async void VolumeAsync(ulong id, int? requested)
+    {
+        if (_connectedAddress != id || _connections.Session is not { } pair || pair.Address != id) return;
+        var level = await Task.Run(() => DefaultOutputWatcher.EndpointVolume(id, requested));
+        if (_connections.Session != pair || !MainLive) return;
+        if (level == null) { if (requested.HasValue) SendToast("noResponse", id); return; }
+        var w = _writer.Begin("volume");
+        w.WriteString("id", Mac.Format(id));
+        w.WriteNumber("level", level.Value);
+        PostMain(_writer.End());
+    }
+
+    private async void ForgetAsync(ulong id)
+    {
+        CancelMediaReturn(id);
+        if (_connectCancels.TryGetValue(id, out var pending)) pending.Cancel();
+        if (Standby?.Address == id) await CloseStandbyAsync();
+        if (await Task.Run(() => Native.BluetoothRemoveDevice(id)) != Native.ErrorSuccess)
+            SendToast("noResponse", id);
+        SendDevices();
+    }
+
     private void Toggle(string? name, bool on)
     {
         Func<AapSession, CancellationToken, ValueTask<bool>>? command = name switch
         {
+            "sleep" or "chargeLimit" or "swipe" or "muteTwice" => (s, ct) => s.SetOptionAsync(name, on ? 1 : 0, ct),
             "earDetection" => (s, ct) => s.SetEarDetectionAsync(on, ct),
             "conversationAwareness" => (s, ct) => s.SetConversationAwarenessAsync(on, ct),
             "personalizedVolume" => (s, ct) => s.SetPersonalizedVolumeAsync(on, ct),
