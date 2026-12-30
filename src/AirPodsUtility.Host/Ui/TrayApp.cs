@@ -379,7 +379,12 @@ internal sealed partial class TrayApp : ApplicationContext
                 {
                     _connectedAddress = available ? address : 0;
                     Log.Info("playback", $"{Mac.Format(address)}: render active={available}");
-                    if (available) ShowStatus(_session, "connected", Text("status.connected"));
+                    if (available)
+                    {
+                        await RestoreOutputAsync(address);
+                        if (ct.IsCancellationRequested || _exiting) return;
+                        ShowStatus(_session, "connected", Text("status.connected"));
+                    }
                     else ShowStatus(_session, "disconnected", _locale.Code == "zh-CN" ? "已断开连接" : "Disconnected");
                     MarkDirty(Dirty.Devices);
                 }
@@ -452,6 +457,7 @@ internal sealed partial class TrayApp : ApplicationContext
             _micStatus = _mic.Status;
         }
         DeviceState? state = session?.State;
+        UpdateStandby(session);
         TrackModes(session);
         if (state is not null && (dirty & Dirty.Status) != 0)
         {
@@ -875,6 +881,7 @@ internal sealed partial class TrayApp : ApplicationContext
         foreach (var pending in _connectCancels.Values.ToArray()) pending.Cancel();
         DestroyOverlay();
         DestroyMain();
+        await CloseStandbyAsync();
         await _mic.StopStreamAsync();
         await _connections.DisposeAsync();
         _ducker.Dispose();

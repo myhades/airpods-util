@@ -265,13 +265,13 @@ internal sealed class RadioLink : IDisposable
     private void SendInternal(Urb urb) => Queue(_aclOut).Add(urb);
 
     // The service's own HCI command (opcode, length, parameters) goes through the control pipe worker, between Windows'.
-    private void SendOwnCommand(byte[] command)
+    private void SendOwnCommand(byte[] command, HciProxy.Link? target)
     {
         var data = new byte[8 + command.Length];
         data[0] = 0x20;
         BinaryPrimitives.WriteUInt16LittleEndian(data.AsSpan(6), (ushort)command.Length);
         command.CopyTo(data, 8);
-        Queue(0).Add(new Urb { Pipe = 0, Internal = true, Data = data, Length = (uint)command.Length });
+        Queue(0).Add(new Urb { Pipe = 0, Internal = true, SupervisionTarget = target, Data = data, Length = (uint)command.Length });
     }
 
     // Windows' HCI commands that arrived, and those the control worker got to (sent or cancelled).
@@ -287,6 +287,8 @@ internal sealed class RadioLink : IDisposable
             Thread.Sleep(20);
         }
         ushort opcode = BinaryPrimitives.ReadUInt16LittleEndian(u.Data.AsSpan(8));
+        if (u.SupervisionTarget is { } target && (_hci.OwnCommandPending ||
+            _hci.UnansweredMs > 0 || !_hci.CanSetSupervision(target))) return;
         _hci.OwnCommandSent(opcode);
         int error = _device.Control(BinaryPrimitives.ReadUInt64LittleEndian(u.Data), u.Data[8..], out _);
         if (error != 0)

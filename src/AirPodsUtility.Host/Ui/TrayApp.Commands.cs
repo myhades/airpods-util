@@ -204,7 +204,7 @@ internal sealed partial class TrayApp
     // The toast id of the failure, or null (connected, cancelled or already connecting).
     private async Task<string?> ConnectCoreAsync(ulong address, (AapSession Pair, long Stamp)? silent = null, bool mediaReturn = false)
     {
-        CancelMediaReturn();
+        if (!mediaReturn) CancelMediaReturn();
         if (!_connecting.Add(address))
         {
             Log.Info("ui", $"connect {Mac.Format(address)}: already connecting");
@@ -257,6 +257,7 @@ internal sealed partial class TrayApp
         finally
         {
             _connecting.Remove(address);
+            UpdateStandby(_connections.ShownSession);
             cancelled = _cancelled.Remove(address);
             _connections.Playback.Notify();
             SendDevices();
@@ -282,6 +283,7 @@ internal sealed partial class TrayApp
         {
             bool linked = _connections.IsLinkUp(address);
             if (!await _connections.Playback.EnsureAsync(address, linked, cancel.Token, once: once)) return false;
+            await RestoreOutputAsync(address);
             if (!_connections.IsLinkUp(address)) await link.Task.WaitAsync(cancel.Token);
             cancel.Token.ThrowIfCancellationRequested();
             // Off the UI thread: the attach waits up to 10 s for the service's answer.
@@ -361,6 +363,7 @@ internal sealed partial class TrayApp
     {
         CancelMediaReturn();
         _manualDisconnectAt = Environment.TickCount64;
+        if (_standby?.Address == address) await CloseStandbyAsync();
         if (_connections.Session?.Address == address)
         {
             await _mic.StopStreamAsync();

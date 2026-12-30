@@ -20,6 +20,8 @@
   <ItemGroup>
     <Compile Include="../Shared/Models.cs" Link="Shared/Models.cs" />
     <InternalsVisibleTo Include="NativeSmoke" />
+    <Compile Include="..\Shared\UsbIp.cs" Link="Shared\UsbIp.cs" />
+    <Using Include="AirPodsUtility.Host.Core.Log" Alias="Log" />
     <Content Include="..\..\.build\native\bin\*.dll" Exclude="..\..\.build\native\bin\deepfilter.dll;..\..\.build\native\bin\webrtc_apm.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <!-- Mic mode models, downloaded (native\fetch-models.ps1) -->
     <Content Include="..\..\.build\native\bin\models\dpdfnet2_48khz_hr.onnx" Link="models\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

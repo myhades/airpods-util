@@ -48,7 +48,7 @@ internal sealed class PlaybackEndpoints
         }
     }
 
-    // A short post-handoff playback window allows one request. ACL and AAP can both be live
+    // A new playback edge after a handoff allows one request. ACL and AAP can both be live
     // while the render endpoint is unplugged, including after a local Disconnect.
     internal async Task<bool> EnsureAsync(ulong address, bool linked, CancellationToken ct,
         int warmMs = 2000, int coldMs = 6000, int retryMs = 7000, bool once = false)

@@ -123,6 +123,7 @@ public sealed class AapSession : IAsyncDisposable
 
     /// <summary>Every inbound packet (including 0x58 mic audio), before it is parsed.</summary>
     public event PacketHandler? PacketReceived;
+    internal volatile bool DualHost;
     internal event Action<ulong>? RemoteDualLoss;
 
     /// <summary>At most one per inbound packet or command; never raised when nothing changed.</summary>
@@ -567,6 +568,12 @@ public sealed class AapSession : IAsyncDisposable
                     }
                     Log.Warn("aap", $"read: channel ended, Win32 error {error}{(error == 0 ? " (closed by the AirPods)" : "")}");
                     return SessionEnd.Failed;
+                }
+                if (_readBuffer[0] == ServicePipes.DualHost && count == 2)
+                {
+                    DualHost = _readBuffer[1] == 1;
+                    Changed?.Invoke(DeviceChange.Connection);
+                    continue;
                 }
                 if (_readBuffer[0] == ServicePipes.PlaybackQuery && count == 5)
                 {

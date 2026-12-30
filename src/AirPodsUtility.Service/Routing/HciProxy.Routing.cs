@@ -14,6 +14,26 @@ internal sealed partial class HciProxy
 
     private int _playbackQuery;
 
+    // 6,400 BR/EDR slots = 4 seconds. No keepalive traffic. Only adjust a
+    // confirmed dual-host link with the observed default 20 second timeout.
+    internal bool CanSetSupervision(Link link)
+    {
+        lock (_gate)
+            return _links.TryGetValue(link.Handle, out var current) && current == link &&
+                link.Did?.KeepHandsFreeControl == true && link.Central && link.Encrypted &&
+                link.SupervisionSlots == 0x7D00 && link.Routing is { Call: false } &&
+                !link.CallAudio && !link.MicStreaming && !link.MicReported && link.Voice == null;
+    }
+
+    private void TrySetSupervisionLocked(Link link)
+    {
+        if (link.SupervisionRequested || _sendCommand == null || !CanSetSupervision(link)) return;
+        link.SupervisionRequested = true;
+        byte[] command = [0x37, 0x0C, 4, (byte)link.Handle, (byte)(link.Handle >> 8), 0x00, 0x19];
+        _sendCommand(command, link);
+        Log.Info("route", "Requested 4 s supervision on the selected dual-host link");
+    }
+
     private void ObserveRoutingLocked(Link link, AapChannel ch, ReadOnlySpan<byte> packet)
     {
         if (packet.Length < 6 || !packet.StartsWith("\x04\0\x04\0"u8)) return;
@@ -22,6 +42,16 @@ internal sealed partial class HciProxy
         {
             ulong peer = SmartRouting.OtherHost(packet, _localAddress);
             if (peer == (link.Routing?.Peer ?? 0)) return;
+            // A third host can be announced just before the controller drops us.
+            link.HandoffUntil = peer == 0 && link.Routing is { Call: false } &&
+                packet.Length == 33 && packet[8] == 3 ? Environment.TickCount64 + 6000 : 0;
+            link.YieldedSlot = false;
+            if (link.HandoffUntil != 0)
+                for (int i = 9; i < packet.Length; i += 8)
+                    if ((BinaryPrimitives.ReadUInt64BigEndian(packet[i..]) >> 16) == _localAddress && packet[i + 6] == 0)
+                        link.YieldedSlot = true;
+            if (link.Did?.KeepHandsFreeControl == true && link.AapDevice)
+                ch.SendDualHost(peer != 0);
             link.Routing = null;
             if (peer == 0 || !link.AapDevice) return;
             var route = link.Routing = new RoutingState(peer);
@@ -29,6 +59,7 @@ internal sealed partial class HciProxy
             Log.Info("route", "Two connected hosts confirmed. Sending Windows device information");
             SendL2capLocked(link, ch.RemoteCid, SmartRouting.Identity(_localAddress, peer, 0));
             AnnounceLocked(link, route, playing);
+            TrySetSupervisionLocked(link);
         }
         else if (opcode == 0x0E && packet.Length == 13 && link.Routing is { } current)
         {

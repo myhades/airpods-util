@@ -21,6 +21,7 @@ internal static partial class ServicePipes
     public const byte VoiceState = 0x04;
     public const byte VoiceData = 0x05;
     public const byte PlaybackQuery = 0x06;
+    public const byte DualHost = 0x07;
     public const byte PlaybackReply = 0xF4;
     public const byte VoiceControl = 0xF1;
     public const byte VoiceDownlink = 0xF2;

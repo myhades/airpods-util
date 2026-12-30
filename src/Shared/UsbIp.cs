@@ -6,6 +6,9 @@ using System.Text;
 
 namespace AirPodsUtility.Service;
 
+/// <summary>Result of one isochronous transfer: IN data as the controller placed it, per-packet offset, length, USBD status.</summary>
+internal readonly record struct IsoResult(byte[] Data, int[] Offsets, int[] Actual, int[] Status);
+
 /// <summary>USB/IP wire format (big-endian, 48-byte URB headers) shared by the radio and the mic.</summary>
 internal static class UsbIp
 {

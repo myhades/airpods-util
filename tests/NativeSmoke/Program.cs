@@ -21,10 +21,17 @@ static async Task TestPlaybackAsync(CancellationToken ct)
         while (Volatile.Read(ref requests) == 0) await Task.Delay(1, ct);
     }
 
+    var frame = StandbyOutput.StartFrameOf(10);
+    await Task.Delay(20, ct);
+    if (unchecked(StandbyOutput.StartFrameOf(10) - frame) < 1)
+        throw new InvalidOperationException("Standby USB clock did not advance");
     var gate = new MediaReturnGate();
     foreach (int intent in new[] { 3, 3, 3, -1, 3, 3, 0, 0, 1, 2, 4, 3, 1, 3 })
         if (gate.Accept(intent)) throw new InvalidOperationException("False media return");
     if (!gate.Accept(3) || gate.Accept(3)) throw new InvalidOperationException("Media return edge");
+    foreach (int intent in new[] { 0, 3, 3, 0, 0, 1, 1, 2, 2, 4, 3 })
+        if (gate.Accept(intent)) throw new InvalidOperationException("Standby without a new media edge");
+    if (!gate.Confirming || !gate.Accept(3) || gate.Confirming) throw new InvalidOperationException("Lost media after notification");
     if (await render.EnsureAsync(address, false, ct, coldMs: 15, once: true) || requests != 1)
         throw new InvalidOperationException("Media return must request audio just once");
     requests = 0;

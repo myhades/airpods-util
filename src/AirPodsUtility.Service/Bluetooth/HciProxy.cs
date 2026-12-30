@@ -919,6 +919,10 @@ internal sealed partial class HciProxy
             case 0x0E when e.Length >= 6 && e[5] == 0:
                 OnCommandCompleteLocked(e);
                 break;
+            case 0x12 when e.Length >= 10 && e[2] == 0:
+                if (FindLinkLocked(ReadAddress(e.AsSpan(3))) is { } switched)
+                    switched.Central = e[9] == 0;
+                break;
             case 0x10:
                 Log.Warn("hci", $"controller hardware error 0x{(e.Length >= 3 ? e[2] : 0):X2}");
                 RaiseTrouble("hardware error");
@@ -1005,8 +1009,13 @@ internal sealed partial class HciProxy
                             AclChanged?.Invoke(link.Address);
                         }
                         // Local disconnect (0x16), reset, call and single-host losses never arm a return.
-                        bool candidate = e[5] is 0x08 or 0x13 && link.Did?.KeepHandsFreeControl == true &&
-                            link.Routing is { Call: false } && !link.CallAudio && link.Voice == null &&
+                        // 0x14 is ambiguous. Accept it only after an explicit three-host
+                        // table removed Windows from a previously confirmed dual link.
+                        bool swapped = link.Routing == null && Environment.TickCount64 < link.HandoffUntil;
+                        bool candidate = link.Did?.KeepHandsFreeControl == true &&
+                            ((e[5] is 0x08 or 0x13 && (link.Routing is { Call: false } || swapped)) ||
+                             (e[5] == 0x14 && swapped && link.YieldedSlot)) &&
+                            !link.CallAudio && link.Voice == null &&
                             link.VoiceWanted == null && !link.MicStreaming && !link.MicReported;
                         EndVoiceOnLinkLossLocked(link);
                         EndChannelLocked(link, Protocol.ErrorNotConnected, candidate);
@@ -1040,7 +1049,14 @@ internal sealed partial class HciProxy
     private void OnCommandCompleteLocked(byte[] e)
     {
         ushort opcode = BinaryPrimitives.ReadUInt16LittleEndian(e.AsSpan(3));
-        if (opcode == 0x0C03)
+        if (opcode is 0x0809 or 0x0C36 && e.Length >= 9 &&
+            _links.TryGetValue(BinaryPrimitives.ReadUInt16LittleEndian(e.AsSpan(6)), out var target))
+        {
+            if (opcode == 0x0809) target.Central = e[8] == 0;
+            else if (e.Length >= 10) target.SupervisionSlots = BinaryPrimitives.ReadUInt16LittleEndian(e.AsSpan(8));
+            TrySetSupervisionLocked(target);
+        }
+        else if (opcode == 0x0C03)
         {
             // Reset on operational firmware: the bulk pipe now carries framed ACL data from a packet boundary.
             _aclFramed = true;
@@ -1922,6 +1938,11 @@ internal sealed partial class HciProxy
         public bool Le { get; } = le;
         public DeviceIdentity? Did;
         public RoutingState? Routing;
+        public long HandoffUntil;
+        public bool YieldedSlot;
+        public bool Central;
+        public ushort SupervisionSlots;
+        public bool SupervisionRequested;
         public bool Encrypted;
         /// <summary>Call audio (SCO/eSCO) is being set up or is up on this link.</summary>
         public bool CallAudio;
@@ -2068,6 +2089,8 @@ internal sealed class AapChannel
         packet.CopyTo(m, 1);
         Post(m);
     }
+
+    public void SendDualHost(bool active) => Post([Protocol.DualHost, active ? (byte)1 : (byte)0]);
 
     public void QueryPlayback(int id)
     {

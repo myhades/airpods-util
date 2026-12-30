@@ -84,6 +84,15 @@ public sealed class NearbyService : IDisposable
     /// "Connected to another device": the pair's proximity adverts are seen (resolved with its keys, last one less
     /// than 45 s ago) while its link to Windows is down, unless the last one said both buds are in the closed case.
     /// </summary>
+    internal bool CanReturn(ulong address)
+    {
+        lock (_lock)
+        {
+            return _pairs.TryGetValue(address, out Pair? pair) && pair.Present && !pair.BudInCase &&
+                !pair.InClosedCase && Environment.TickCount64 - pair.LastSeen < GoneMs;
+        }
+    }
+
     public bool IsNearby(ulong address)
     {
         lock (_lock)
@@ -373,7 +382,7 @@ public sealed class NearbyService : IDisposable
             bool wasOpen = pair.LidOpen;
             bool wasBudInCase = pair.BudInCase;
             changed = Update(pair, data, model, batteries);
-            nearbyChanged = pair.Nearby != wasNearby;
+            nearbyChanged = pair.Nearby != wasNearby || wasBudInCase != pair.BudInCase;
             if (((!wasOpen && pair.LidOpen) || (wasBudInCase && !pair.BudInCase)) && Models.FromModelNumber(pair.ModelNumber)?.SingleBattery != true)
             {
                 caseOpened = pair.Address;
@@ -680,7 +689,7 @@ public sealed class NearbyService : IDisposable
         public bool LinkUp { get; set; }
         public bool Present { get; set; }
         public bool LidOpen { get; set; }
-        /// <summary>Last advert's bud-in-case flag; only used to log changes.</summary>
+        /// <summary>Last advert's bud-in-case flag.</summary>
         public bool BudInCase { get; set; }
         /// <summary>Last advert: lid closed with both buds in the case (the case sends a short burst, then goes silent).</summary>
         public bool InClosedCase { get; set; }
