@@ -74,7 +74,47 @@ struct Timing {
 // UI thread only. The WinUI layout window never reaches the desktop. Present
 // a single, premultiplied BGRA capsule on a borderless per-pixel alpha HWND.
 struct Layer {
-    HWND window{};
+    HWND window{}, hit{};
+    using Action = void (__stdcall *)();
+    Action click{};
+    static LRESULT CALLBACK actionProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+        auto layer = reinterpret_cast<Layer*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
+        switch (msg) {
+            case WM_MOUSEACTIVATE: return MA_NOACTIVATE;
+            case WM_SETCURSOR: SetCursor(LoadCursorW(nullptr,MAKEINTRESOURCEW(32649))); return TRUE;
+            case WM_LBUTTONDOWN: SetCapture(hwnd); return 0;
+            case WM_LBUTTONUP: {
+                if (GetCapture()!=hwnd) return 0;
+                ReleaseCapture();
+                RECT rc{};
+                POINT pt{short(LOWORD(lp)),short(HIWORD(lp))};
+                GetClientRect(hwnd,&rc);
+                if (layer && layer->click && PtInRect(&rc,pt)) layer->click();
+                return 0;
+            }
+        }
+        return DefWindowProcW(hwnd,msg,wp,lp);
+    }
+
+    // Only the circular switch-back control receives input. Leave the entire
+    // presentation surface click-through even across processes.
+    HRESULT action(Action callback) {
+        click = callback;
+        if (hit) { DestroyWindow(hit); hit = nullptr; }
+        if (!click) return S_OK;
+        int diameter = (h * 36 + 26) / 52;
+        hit = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+            L"STATIC",L"",WS_POPUP,origin.x+w-(h+diameter)/2,origin.y+(h-diameter)/2,
+            diameter,diameter,window,nullptr,GetModuleHandleW(nullptr),nullptr);
+        if (!hit) return E_FAIL;
+        SetWindowLongPtrW(hit,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(this));
+        SetWindowLongPtrW(hit,GWLP_WNDPROC,reinterpret_cast<LONG_PTR>(actionProc));
+        HRGN region = CreateEllipticRgn(0,0,diameter,diameter);
+        if (!SetWindowRgn(hit,region,FALSE)) DeleteObject(region);
+        SetLayeredWindowAttributes(hit,0,1,LWA_ALPHA);
+        ShowWindow(hit,SW_SHOWNOACTIVATE);
+        return S_OK;
+    }
     HDC dc{};
     HBITMAP bitmap{};
     HGDIOBJ original{};
@@ -87,6 +127,7 @@ struct Layer {
     bool visible = false;
 
     ~Layer() {
+        if (hit) DestroyWindow(hit);
         if (window) DestroyWindow(window);
         if (original) SelectObject(dc,original);
         if (bitmap) DeleteObject(bitmap);
@@ -521,6 +562,10 @@ extern "C" __declspec(dllexport) HRESULT GlassStart(int x, int y, UINT width, UI
         *instance = glass.release();
         return S_OK;
     } catch (HRESULT hr) { return hr; } catch (...) { return E_FAIL; }
+}
+
+extern "C" __declspec(dllexport) HRESULT GlassAction(Renderer* glass, Layer::Action callback) noexcept {
+    return glass->layer.action(callback);
 }
 
 extern "C" __declspec(dllexport) void GlassStop(Renderer* glass, Statistics* stats) noexcept {

@@ -131,7 +131,7 @@ internal sealed partial class TrayApp
     private void EnsureOverlay()
     {
         if (!_exiting && _overlay is not { Alive: true })
-            _overlay = Launch("--notification", (_, _) => { });
+            _overlay = Launch("--notification", OnNotification);
     }
 
     private void ShowStatus(AapSession? pair, string kind, string detail, int? percent = null, bool preview = false)
@@ -139,6 +139,8 @@ internal sealed partial class TrayApp
         if (_exiting || (!preview && (!_prefs.Overlay || pair == null))) return;
         EnsureOverlay();
         if (_overlay == null) return;
+        _takeBackPair = kind == "moved" ? pair?.Address ?? 0 : 0;
+        _takeBackUntil = Environment.TickCount64 + 9100;
         Utf8JsonWriter w = _writer.Begin("status");
         w.WriteString("kind", kind);
         if (preview) w.WriteBoolean("preview", true);

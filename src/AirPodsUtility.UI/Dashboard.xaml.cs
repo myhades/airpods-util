@@ -731,6 +731,12 @@ public sealed partial class Dashboard : Window
         foreach (var (name, title) in new[] { ("lowLatency", "Low Audio Latency"), ("lowLatencyMic", "Low Microphone Latency"),
             ("hdVoice", "HD Voice"), ("disableHandsFree", "Disable Hands-Free Audio") })
         {
+            if (name == "disableHandsFree" && d.B("seamless"))
+                Add("Seamless Connection", Choice(["standard", "active"],
+                    host.B("reconnectOnPlayback") ? "active" : "standard",
+                    mode => Send(new { type = "setHostSetting", id, name = "reconnectOnPlayback", value = mode == "active" }),
+                    mode => T(mode == "active" ? "Active" : "Standard")), offline: true,
+                    subtitle: T("Switch audio between two connected devices when playback starts. Active also reconnects this PC when you play media after switching to a third device."));
             if (name == "hdVoice" && !Has("hdVoice")) continue;
             var toggle = Switch(host.B(name), value => Send(new { type = "setHostSetting", id, name, value }));
             toggle.IsEnabled = name != "disableHandsFree" || !d.B("handsFreeApplying");
@@ -743,15 +749,6 @@ public sealed partial class Dashboard : Window
                 _ => null
             };
             Add(title, toggle, offline: true, subtitle: detail);
-        }
-        if (d.B("seamless"))
-        {
-            var section = Label(T("Seamless Connection"), opacity: .68);
-            section.Margin = new(20, 16, 20, 2);
-            rows.Children.Add(section);
-            Add("Reconnect on Playback", Switch(host.B("reconnectOnPlayback"), value =>
-                Send(new { type = "setHostSetting", id, name = "reconnectOnPlayback", value })),
-                offline: true, subtitle: T("If you use three or more devices, reconnect your AirPods when you play media on this PC."));
         }
         return rows;
     }

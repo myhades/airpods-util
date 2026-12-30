@@ -196,7 +196,9 @@ internal sealed partial class TrayApp
         bool pending = _connecting.Contains(address) ||
             _offerByAddress.TryGetValue(address, out var offer) && offer.State == OfferState.Connecting;
         bool toggle = Hotkeys.IsToggle(group);
-        bool connect = toggle ? !connected && !pending : group[0].EndsWith(".on", StringComparison.Ordinal);
+        // Toggle during profile discovery means "finish connecting".
+        if (pending && toggle) return;
+        bool connect = toggle ? !connected : group[0].EndsWith(".on", StringComparison.Ordinal);
         if (!pending && attached && (toggle || connect) &&
             _connections.Session is { State.Status: SessionStatus.Ready, State.BudRoleSeen: true } pair &&
             pair.Address == address)
@@ -209,12 +211,22 @@ internal sealed partial class TrayApp
             if (_exiting || _connecting.Contains(address)) return;
             if (_connections.Session != pair && _connections.Session != null) return;
             Log.Info("ui", $"connection probe: replied={live}");
-            if (!live)
+            if (!live && pair.LastInboundMs == last)
             {
-                if (pair.LastInboundMs == last) await ConnectCoreAsync(address, (pair, last));
+                await ConnectCoreAsync(address, (pair, last));
                 return;
             }
             if (_connections.Session != pair) return;
+        }
+        if (toggle && attached && !pending)
+        {
+            if (await _connections.Playback.ReadAsync(address, CancellationToken.None) != true ||
+                !connected || _connections.Session?.Handoff.Remote is > 0 ||
+                Native.apu_standby_route(address, 0) != 1)
+            {
+                await TakeBackAsync(address);
+                return;
+            }
         }
         if (connect && !connected && !pending) await ConnectCoreAsync(address);
         else if (!connect && pending) Cancel(address);

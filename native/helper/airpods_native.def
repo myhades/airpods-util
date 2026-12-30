@@ -13,6 +13,8 @@ EXPORTS
     apu_standby_prime
     apu_standby_volume
     apu_audio_intent
+    apu_return_intent
+    apu_finish_return
     apu_audio_is_default_output
     apu_fp_set_ftz_daz
     apu_loopback_open

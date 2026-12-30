@@ -52,6 +52,9 @@ void __stdcall apu_media_forget(void);
 int32_t __stdcall apu_standby_prime(uint64_t btAddress, void* stop);
 int32_t __stdcall apu_standby_volume(uint64_t btAddress, void* stop, void* synced);
 int32_t __stdcall apu_standby_route(uint64_t btAddress, int32_t action);
+// A retained playback session must be consumed exactly once by finish_return.
+int32_t __stdcall apu_return_intent(void** player);
+int32_t __stdcall apu_finish_return(void* player, int32_t pause);
 int32_t __stdcall apu_audio_intent(uint64_t btAddress);
 // Returns 1 if the default eConsole render endpoint (the endpoint Windows plays to) belongs to the
 // paired Classic BT device with this address (its PKEY_Device_ContainerId equals the container ID of

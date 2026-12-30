@@ -6,6 +6,13 @@ internal sealed class StatusGlass : IDisposable
 {
     internal delegate void MaterialReady();
     private readonly MaterialReady? _notify;
+    internal bool Actionable { get; set; }
+    internal Action? Click { get; set; }
+    private MaterialReady? _click;
+    private bool _enabled;
+
+    [DllImport("StatusGlass", ExactSpelling = true)]
+    private static extern int GlassAction(nint renderer, MaterialReady? click);
     internal StatusGlass(MaterialReady? notify = null) => _notify = notify;
     private nint _renderer;
     public float Focus { get; set; } = 1;
@@ -42,6 +49,13 @@ internal sealed class StatusGlass : IDisposable
         if (foreground != null && foreground.Length != _length || preview != null && preview.Length != _length)
             throw new ArgumentException("Unexpected status layer dimensions.");
         if (_renderer == 0) return;
+        bool enable = Actionable && opacity > .25;
+        if (_enabled != enable)
+        {
+            _click ??= () => Click?.Invoke();
+            Marshal.ThrowExceptionForHR(GlassAction(_renderer, enable ? _click : null));
+            _enabled = enable;
+        }
         Marshal.ThrowExceptionForHR(GlassPresent(_renderer, foreground, (float)scale, (float)y,
             (int)Math.Round(255 * Math.Clamp(opacity, 0, 1)), Focus, preview));
     }
@@ -51,6 +65,7 @@ internal sealed class StatusGlass : IDisposable
         if (_renderer == 0) return;
         GlassStop(_renderer, out var s);
         GC.KeepAlive(_notify); // GlassStop joins the capture thread before releasing its callback.
+        _enabled = false;
         _renderer = 0;
         if (Measure)
             App.Send(new { type = "glassStats", s.Acquired, s.Skipped, s.Draws, s.Timed, s.Status,

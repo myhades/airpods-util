@@ -181,6 +181,7 @@ internal sealed partial class TrayApp : ApplicationContext
     {
         session.Changed += OnSessionChanged;
         session.RemoteDualLoss += OnRemoteDualLoss;
+        session.Moved += OnMoved;
         if (_settings.Get(session.Address).ReconnectOnPlayback && HostSettings.SupportsSeamless(session.Address))
             _ = session.ConfigureReturnAsync(true);
         Volatile.Write(ref _lastAttached, session.Address);
@@ -199,6 +200,7 @@ internal sealed partial class TrayApp : ApplicationContext
     {
         session.Changed -= OnSessionChanged;
         session.RemoteDualLoss -= OnRemoteDualLoss;
+        session.Moved -= OnMoved;
         MarkDirty(Dirty.Session);
     }
 
@@ -408,7 +410,7 @@ internal sealed partial class TrayApp : ApplicationContext
                         if (ct.IsCancellationRequested || _exiting) return;
                         ShowStatus(_session, "connected", Text("status.connected"));
                     }
-                    else ShowStatus(_session, "disconnected", _locale.Code == "zh-CN" ? "已断开连接" : "Disconnected");
+                    else ShowDeparture(_session);
                     MarkDirty(Dirty.Devices);
                 }
                 else if (wasChecking) MarkDirty(Dirty.Devices);
@@ -432,7 +434,7 @@ internal sealed partial class TrayApp : ApplicationContext
             Log.Info("ui", $"session {(_session is null ? "none" : Mac.Format(_session.Address))} -> {(session is null ? "none" : Mac.Format(session.Address))}");
             if (_session != null && _session.Address != session?.Address && _connectedAddress == _session.Address)
             {
-                ShowStatus(_session, "disconnected", _locale.Code == "zh-CN" ? "已断开连接" : "Disconnected");
+                ShowDeparture(_session);
                 _connectedAddress = 0;
             }
             bool changedPair = _session?.Address != session?.Address;

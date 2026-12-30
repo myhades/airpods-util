@@ -101,6 +101,7 @@ public sealed class AapSession : IAsyncDisposable
     internal AapSession(ulong address, NamedPipeClientStream stream, SettingsStore settings, ushort productId)
     {
         Address = address;
+        _seamless = HostSettings.SupportsSeamless(address);
         _stream = stream;
         _settings = settings;
         // The AirPods send 0x1D (model) only once this PC is their active device, which can take half a minute; until
@@ -126,6 +127,11 @@ public sealed class AapSession : IAsyncDisposable
     internal volatile bool DualHost;
     internal volatile bool WindowsPlaying;
     internal volatile bool PrimingPlayback;
+    internal volatile bool TakingBack;
+    private readonly bool _seamless;
+    internal readonly Handoff Handoff = new();
+    internal event Action<AapSession, ulong>? Moved;
+    internal ulong ReplacedBy { get; private set; }
 
     internal async Task ConfigureReturnAsync(bool enabled)
     {
@@ -571,7 +577,10 @@ public sealed class AapSession : IAsyncDisposable
                     {
                         if (count == 6 && _readBuffer[5] == 1 && State.Status == SessionStatus.Ready &&
                             State.PrimaryEar == EarStatus.InEar && State.SecondaryEar == EarStatus.InEar)
+                        {
+                            ReplacedBy = Handoff.Replacement(Environment.TickCount64);
                             RemoteDualLoss?.Invoke(Address);
+                        }
                         Log.Warn("aap", "read: channel ended, 1167 (device not connected)");
                         return SessionEnd.LinkLost;
                     }
@@ -677,7 +686,7 @@ public sealed class AapSession : IAsyncDisposable
                 // Consume only the previously confirmed media intent for this
                 // connection. Windows can briefly remove the original mixer
                 // session while migrating it between the two render endpoints.
-                if (PrimingPlayback && Native.apu_standby_route(Address, 0) == 2)
+                if (TakingBack || PrimingPlayback && Native.apu_standby_route(Address, 0) == 2)
                     return 3;
                 return Native.apu_audio_intent(Address);
             }, ct).ConfigureAwait(false);
@@ -696,6 +705,11 @@ public sealed class AapSession : IAsyncDisposable
     {
         Volatile.Write(ref _lastInboundMs, Environment.TickCount64);
         LogInbound(packet);
+        if (_seamless && packet.Length >= 6 && packet[4] is 14 or 46)
+        {
+            ulong destination = Handoff.Observe(packet, WindowsPlaying, DualHost, Environment.TickCount64);
+            if (destination != 0) Moved?.Invoke(this, destination);
+        }
         PacketReceived?.Invoke(packet);
         bool isSetting = Aap.IsSetting(packet);
         _firstPacket?.TrySetResult();

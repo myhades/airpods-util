@@ -69,7 +69,13 @@ float4 Material(Pixel p) : SV_Target
 {
     float4 lens = field.Load(int3(p.position.xy, 0));
     float d = lens.z;
-    float coverage = saturate(d * scale + .5);
+    // Integrate the circular silhouette over the pixel, including diagonals.
+    float2 normal = float2(sqrt(saturate(1 - lens.w * lens.w)), abs(lens.w));
+    float major = max(normal.x, normal.y), minor = min(normal.x, normal.y);
+    float t = abs(d * scale);
+    float tail = max(0, .5 * (major + minor) - t);
+    float outside = t < .5 * (major - minor) ? .5 - t / major : tail * tail / max(1e-5, 2 * major * minor);
+    float coverage = d >= 0 ? 1 - outside : outside;
     if (coverage <= 0) return 0;
     // Keep fine detail on the refracted ray. A broader, local low-pass sample
     // controls contrast. Never tint the whole lens from a single centre texel.
@@ -91,9 +97,17 @@ float4 Material(Pixel p) : SV_Target
     float bottom = pow(saturate(lens.w), 3);
     float lip = 1 - smoothstep(.20, .98, d);
     float bevel = exp2(-max(d,0) * .78);
-    col += bevel * (.08 * (top + bottom));
-    col += lip * (1 - col) * (top * float3(.10,.24,.56) + bottom * .29);
-    col += top * float3(-.035,-.021,.009) * saturate(1 - d / 28) * l;
+    // Fit the achromatic component of the Mac rim to black, 45% grey
+    // and white. Derive chroma locally rather than baking in the blue
+    // reflection from the reference desktop.
+    float3 reflected = desktop.SampleLevel(bilinear, (p.position.xy + inset +
+        float2(0, lens.w * 5 * scale)) / extent, 0).rgb;
+    float3 tint = reflected - dot(reflected, luma);
+    float3 upper = .43 + .35 * l + .07 * l * l + .32 * tint;
+    float3 lower = .34 + .68 * l - .18 * l * l + .18 * tint;
+    col += bevel * (.062 * top + .084 * bottom);
+    col = lerp(col, upper, top * lip);
+    col = lerp(col, lower, bottom * lip);
     col *= 1 - lip * (1 - top - bottom) * .41;
     col = saturate(col);
     float threshold = frac(52.9829189 * frac(dot(p.position.xy, float2(.06711056,.00583715))));

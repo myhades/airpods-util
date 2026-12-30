@@ -19,8 +19,17 @@ internal sealed class StandbyOutput
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _worker;
 
+    private long _startedAt;
+    public long StartedAt => Volatile.Read(ref _startedAt);
+    internal const int HoldLimit = 5000;
+    internal static int HoldRemaining(long start, long now) => (int)Math.Clamp(start + HoldLimit - now, 0, HoldLimit);
+    public bool Released => _drain.IsSet;
+    private readonly ManualResetEventSlim _drain = new();
+    public void ReleaseClock() => _drain.Set();
+
     private void SetAlt(byte alt)
     {
+        if (alt == 1 && !Active) Volatile.Write(ref _startedAt, Environment.TickCount64);
         Volatile.Write(ref _alt, alt);
         if (alt == 1 && Started.CurrentCount == 0) Started.Release();
     }
@@ -154,7 +163,10 @@ internal sealed class StandbyOutput
                     if (!pending.ContainsKey(job.Seq)) continue;
                     // 10 ms transfers every 450 ms. A single multi-second hold
                     // invalidates the Windows endpoint on this controller.
-                    if (_stop.Token.WaitHandle.WaitOne(450)) return;
+                    // Bound the hold independently of paging, COM and UI stalls.
+                    int budget = Math.Min(450, HoldRemaining(StartedAt, Environment.TickCount64));
+                    if (budget > 0 && !_drain.IsSet) _drain.Wait(budget, _stop.Token);
+                    else if (_stop.Token.WaitHandle.WaitOne(job.Packets)) return;
                     if (!pending.TryRemove(job.Seq, out _))
                     {
                         continue; // unlinked

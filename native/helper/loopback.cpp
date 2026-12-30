@@ -427,6 +427,14 @@ int32_t __stdcall apu_standby_route(uint64_t address, int32_t action)
         auto const fallback = standby_device(e.get());
         auto const standby = fallback ? endpoint_id(fallback.get()) : std::wstring{};
         int const active = id == realId ? 1 : id == standby ? 2 : 0;
+        // An explicit switch-back click or Toggle may select this pair even
+        // without a standby endpoint. Automatic return cannot use this path.
+        if (action == 5 && real && active != 1) {
+            auto const select = winrt::create_instance<EndpointPolicy>(__uuidof(PolicyClient));
+            winrt::check_hresult(select->SetDefaultEndpoint(realId.c_str(), eConsole));
+            winrt::check_hresult(select->SetDefaultEndpoint(realId.c_str(), eMultimedia));
+            return 1;
+        }
         if (!action || !active || (action == 3 && active != 2)) return active;
         if (action != 3 && (!real || (action == 2 && active == 1))) return active;
         if (standby.empty()) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
@@ -557,7 +565,7 @@ int32_t __stdcall apu_standby_prime(uint64_t address, void* stop)
 }
 
 // Inspect session metadata only. Never open a capture stream to decide routing.
-int32_t __stdcall apu_audio_intent(uint64_t btAddress)
+static int32_t audio_intent(uint64_t btAddress, void** player)
 {
     try {
         winrt::check_hresult(ensure_mta());
@@ -578,6 +586,7 @@ int32_t __stdcall apu_audio_intent(uint64_t btAddress)
         DWORD frontPid = 0;
         if (foreground) GetWindowThreadProcessId(foreground, &frontPid);
         bool system = false, application = false, fullscreen = false, audible = false;
+        DWORD mediaPid = 0;
         for (int i = 0; i < count; ++i) {
             winrt::com_ptr<IAudioSessionControl> control;
             AudioSessionState state;
@@ -600,7 +609,11 @@ int32_t __stdcall apu_audio_intent(uint64_t btAddress)
             if (!meter || FAILED(meter->GetPeakValue(&peak)) || peak > 0.0001f) audible = true;
             DWORD pid = 0;
             if (FAILED(details->GetProcessId(&pid)) || !pid) continue;
-            if (media_is_playing(pid)) return 3;
+            if (mediaPid == pid) continue;
+            if (media_is_playing(pid, player)) {
+                if (!player || !*player) return 3;
+                mediaPid = pid;
+            }
             if (frontPid && pid == frontPid) {
                 RECT r{};
                 MONITORINFO m{};
@@ -610,12 +623,25 @@ int32_t __stdcall apu_audio_intent(uint64_t btAddress)
                     && r.right >= m.rcMonitor.right && r.bottom >= m.rcMonitor.bottom) fullscreen = true;
             }
         }
+        if (mediaPid) return 3;
         if (!application) return system ? 1 : 0;
         if (!audible) return 0;
         return fullscreen ? 4 : 2;
     } catch (...) {
         return winrt::to_hresult();
     }
+}
+
+int32_t __stdcall apu_audio_intent(uint64_t btAddress)
+{
+    return audio_intent(btAddress, nullptr);
+}
+
+int32_t __stdcall apu_return_intent(void** player)
+{
+    if (!player) return E_POINTER;
+    *player = nullptr;
+    return audio_intent(0, player);
 }
 
 int32_t __stdcall apu_loopback_open(uint64_t btAddress, void** capture, uint32_t* period)

@@ -46,9 +46,9 @@ internal static class StatusHud
     {
         return new TextBlock
         {
-            Text = text, FontFamily = weight == 600 ? Semibold : Regular, FontWeight = new FontWeight { Weight = weight }, FontSize = size,
+            UseLayoutRounding = false, Text = text, FontFamily = weight == 600 ? Semibold : Regular, FontWeight = new FontWeight { Weight = weight }, FontSize = size,
             // WinUI tracks in thousandths of an em. Keep gauge digits at the font's native spacing.
-            CharacterSpacing = y == 0 ? 0 : weight == 600 ? 20 : 32,
+            CharacterSpacing = y == 0 ? 0 : weight == 600 ? 23 : 35,
             TextAlignment = TextAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center, Opacity = opacity,
             Foreground = new SolidColorBrush(light ? Colors.Black : Colors.White),
@@ -83,9 +83,30 @@ internal static class StatusHud
         picture.Margin = new(19.8, 0, 0, 0);
         row.Children.Add(picture);
         var lines = new Grid { Margin = new(48, 0, 48, 0) };
-        lines.Children.Add(Text(name, 12.75, 600, 1, -8.45, light));
-        lines.Children.Add(Text(detail, 12.75, 400, light ? .63 : .303, 7.8, light));
+        lines.Children.Add(Text(name, 12.75, 600, 1, -8.0, light));
+        lines.Children.Add(Text(detail, 12.75, 400, light ? .63 : .303, 8.15, light));
         row.Children.Add(lines);
+        if (status.S("kind") == "moved")
+        {
+            var back = new Grid { Width = 32, Height = 32, Margin = new(0, 0, 10, 0),
+                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+            back.Children.Add(new Ellipse { Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0, 122, 255)) });
+            var head = new PathFigure { StartPoint = new(13.5, 7.8) };
+            head.Segments.Add(new LineSegment { Point = new(8, 13.3) });
+            head.Segments.Add(new LineSegment { Point = new(13.5, 18.8) });
+            var shaft = new PathFigure { StartPoint = new(8, 13.3) };
+            shaft.Segments.Add(new LineSegment { Point = new(18.5, 13.3) });
+            shaft.Segments.Add(new BezierSegment { Point1 = new(26, 13.3), Point2 = new(26, 24), Point3 = new(18.5, 24) });
+            shaft.Segments.Add(new LineSegment { Point = new(16, 24) });
+            var curve = new PathGeometry();
+            curve.Figures.Add(head);
+            curve.Figures.Add(shaft);
+            back.Children.Add(new Microsoft.UI.Xaml.Shapes.Path { Data = curve, StrokeThickness = 2.4,
+                Stroke = new SolidColorBrush(Colors.White), StrokeLineJoin = PenLineJoin.Round,
+                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+            row.Children.Add(back);
+            return row;
+        }
         if (status.S("kind") == "disconnected" ||
             (status.S("kind") == "connected" && EarbudPercent(status["battery"]) == null)) return row;
         var indicator = new ContentControl

@@ -598,7 +598,7 @@ void __stdcall apu_media_forget(void)
     ReleaseSRWLockExclusive(&g_mediaLock);
 }
 
-bool media_is_playing(DWORD pid) noexcept
+bool media_is_playing(DWORD pid, void** player) noexcept
 {
     // A media session can remain Playing while its renderer is paused, or play to another endpoint.
     // Only trust the session belonging to this endpoint's active process.
@@ -615,25 +615,53 @@ bool media_is_playing(DWORD pid) noexcept
             name.erase(0, name.find_last_of(L'\\') + 1);
             if (name.size() > 4) name.resize(name.size() - 4);
         }
+        bool found = false;
         auto const sessions = media_manager().GetSessions();
         for (auto const& session : sessions) {
             try {
                 if (!is_playing(session)) continue;
                 auto id = session.SourceAppUserModelId();
-                if (hasId && _wcsicmp(id.c_str(), app) == 0) return true;
-                if (name.empty()) continue;
                 auto const base = wcsrchr(id.c_str(), L'\\');
                 wchar_t const* token = base ? base + 1 : id.c_str();
-                if (_wcsnicmp(token, name.c_str(), name.size()) == 0 &&
-                    (token[name.size()] == 0 || token[name.size()] == L'.' || token[name.size()] == L'!')) return true;
+                bool byName = !name.empty() && _wcsnicmp(token, name.c_str(), name.size()) == 0 &&
+                    (token[name.size()] == 0 || token[name.size()] == L'.' || token[name.size()] == L'!');
+                if (!byName && !(hasId && _wcsicmp(id.c_str(), app) == 0)) continue;
+                if (!player) return true;
+                // Two active players (including tabs sharing a process) cannot
+                // be disambiguated by enumeration order. Never pause at random.
+                if (*player) {
+                    apu_finish_return(*player, 0);
+                    *player = nullptr;
+                    return true;
+                }
+                *player = winrt::detach_abi(GlobalSystemMediaTransportControlsSession(session));
+                found = true;
             } catch (...) {
                 // A session can close between enumeration and reading its properties.
             }
         }
-        return false;
+        return found;
     } catch (...) {
         return false;
     }
+}
+
+// Consume only the session retained at the standby playback edge. Never
+// pause the current global transport or join automatic ear-detection resume.
+int32_t __stdcall apu_finish_return(void* player, int32_t pause)
+{
+    if (!player) return 0;
+    GlobalSystemMediaTransportControlsSession session{player, winrt::take_ownership_from_abi};
+    try {
+        winrt::check_hresult(ensure_mta());
+        if (!pause || !is_playing(session)) return 1;
+        auto op = session.TryPauseAsync();
+        if (op.wait_for(std::chrono::milliseconds(200)) == winrt::Windows::Foundation::AsyncStatus::Started) {
+            op.Cancel();
+            return 0;
+        }
+        return op.GetResults() ? 1 : 0;
+    } catch (...) { return winrt::to_hresult(); }
 }
 
 int32_t __stdcall apu_audio_is_default_output(uint64_t btAddress)

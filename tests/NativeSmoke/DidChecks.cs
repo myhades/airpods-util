@@ -28,6 +28,18 @@ internal static class DidChecks
         if (SmartRouting.OtherHost(table, pc) != mac) throw new InvalidOperationException("New peer");
         table[31] = 0;
         if (SmartRouting.OtherHost(table, pc) != 0) throw new InvalidOperationException("Windows evicted");
+        var handoff = new AirPodsUtility.Host.Core.Handoff();
+        report[15] = 2;
+        handoff.Observe(report, false, true, 0);
+        var peerAudio = Convert.FromHexString("040004000E0066554433221102");
+        if (handoff.Observe(peerAudio, false, true, 10) != 0) throw new InvalidOperationException("Initial peer");
+        handoff.Observe(Convert.FromHexString("040004000E0006050403020102"), true, true, 20);
+        handoff.Observe(Convert.FromHexString("040004000E0000000000000000"), false, true, 30);
+        if (handoff.Observe(peerAudio, false, true, 40) != mac || handoff.Remote != mac ||
+            handoff.Observe(peerAudio, false, true, 50) != 0) throw new InvalidOperationException("Source change");
+        handoff.Observe(table, false, false, 60);
+        if (handoff.Replacement(100) != phone || handoff.Replacement(6060) != 0)
+            throw new InvalidOperationException("Stale third host");
         table[31] = 2;
         table.AsSpan(17, 6).CopyTo(table.AsSpan(9));
         if (SmartRouting.OtherHost(table, pc) != 0) throw new InvalidOperationException("Duplicate host");

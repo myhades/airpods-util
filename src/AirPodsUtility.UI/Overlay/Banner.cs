@@ -23,6 +23,10 @@ internal sealed class Banner : Window
     private int _revision;
     private bool _closed, _play, _ready, _holdOnly;
     private bool _fromBottom;
+    private double _entryOffset, _blendAt;
+    private (double Scale, double Y, double Alpha, float Focus)? _resume;
+    private byte[]? _ink, _target;
+    private InkTransition? _blend;
     private double _scale = 1, _dy, _opacity;
     // A listening-mode change starts to dismiss at four seconds. Keep the
     // longer connection and battery notifications on their original schedule.
@@ -45,6 +49,12 @@ internal sealed class Banner : Window
                 if (_running && !_rendering) Refresh();
             });
         });
+        _glass.Click = () => queue.TryEnqueue(() =>
+        {
+            if (_last?.S("kind") != "moved" || !_ready) return;
+            Send(new { type = "takeBack", id = _last.S("id") });
+            Finish();
+        });
         _deadline.Tick += (_, _) =>
         {
             _deadline.Stop();
@@ -65,9 +75,8 @@ internal sealed class Banner : Window
 
     private void StartClock()
     {
-        if (_running) return;
         _running = true;
-        Schedule(0);
+        Schedule(_motion.Elapsed.TotalMilliseconds);
     }
 
     private void StopClock()
@@ -95,9 +104,9 @@ internal sealed class Banner : Window
     {
         // Only animate on compositor frames. The deadline wakes a static HUD
         // for its exit and also bounds its lifetime if rendering is suspended.
-        bool entering = _animate && !_holdOnly && ms < StatusHud.FadeInMs;
+        bool entering = _animate && !_holdOnly && ms + _entryOffset < StatusHud.FadeInMs;
         bool exiting = _animate && ms >= ExitWake;
-        bool active = entering || exiting;
+        bool active = entering || exiting || _blend != null;
         if (active == _rendering && _deadline.IsEnabled) return;
         SetRendering(active);
         double until = !_animate || exiting ? Lifetime : ExitWake;
@@ -123,6 +132,22 @@ internal sealed class Banner : Window
         if (_fromBottom) _dy = -_dy;
         // The text resolves after the artwork, reaching full contrast at ~300 ms.
         _glass.Focus = exit ? 1 : (float)Math.Clamp((ms - 65) / 235, 0, 1);
+        if (!exit && _resume is { } start)
+        {
+            var progress = _opacity;
+            _scale = start.Scale + (1 - start.Scale) * progress;
+            _dy = start.Y * (1 - progress);
+            _opacity = start.Alpha + (1 - start.Alpha) * progress;
+            _glass.Focus = start.Focus + (1 - start.Focus) * (float)progress;
+            if (progress >= 1) _resume = null;
+        }
+        if (_blend != null)
+        {
+            double elapsed = _motion.Elapsed.TotalMilliseconds - _blendAt;
+            foreground = _blend.At(elapsed);
+            if (elapsed >= InkTransition.Duration) _blend = null;
+        }
+        if (foreground != null) _ink = foreground;
         _glass.Present(foreground, _scale, _dy, _opacity);
         if (_play && (exit || ms < StatusHud.FadeInMs))
             (exit ? _exitFrames : _entryFrames).Add(_motion.Elapsed.TotalMilliseconds);
@@ -178,7 +203,7 @@ internal sealed class Banner : Window
             return;
         }
         if (ms >= ExitStart) Frame(ms - ExitStart, true);
-        else Frame(!_animate || _holdOnly ? StatusHud.FadeInMs : ms, false);
+        else Frame(!_animate || _holdOnly ? StatusHud.FadeInMs : ms + _entryOffset, false);
         Schedule(ms);
     }
 
@@ -200,6 +225,10 @@ internal sealed class Banner : Window
         ++_revision;
         _ready = _holdOnly = _play = false;
         _last = null;
+        _ink = _target = null;
+        _blend = null;
+        _resume = null;
+        _entryOffset = 0;
         _key = null;
         _root.Children.Clear();
         _glass.Dispose();
@@ -279,12 +308,12 @@ internal sealed class Banner : Window
         }
         if (type == "battery")
         {
-            if (_last == null || _last.S("id") != message.S("id") || _last.S("kind") is "lowBattery" or "disconnected") return;
+            if (_last == null || _last.S("id") != message.S("id") || _last.S("kind") is "lowBattery" or "disconnected" or "moved") return;
             _last["battery"] = message["battery"]?.DeepClone();
         }
         else if (type == "status")
         {
-            if (message.S("kind") is not ("connected" or "disconnected" or "lowBattery" or "listening")) return;
+            if (message.S("kind") is not ("connected" or "disconnected" or "lowBattery" or "listening" or "moved")) return;
             _last = message;
             _play = Capture && message.B("play");
         }
@@ -300,7 +329,8 @@ internal sealed class Banner : Window
         int width = (int)Math.Round(StatusHud.Width * scale), height = (int)Math.Round(StatusHud.Height * scale);
         var (x, y) = StatusHud.Position(_position, area.OuterBounds, area.WorkArea, width, height, scale);
         _fromBottom = y > area.WorkArea.Y + area.WorkArea.Height / 2;
-        if (type == "status" && _ready) StopClock();
+        // Preserve the last actually presented pose during async rasterisation.
+        if (type == "status" && _ready) { StopClock(); _motion.Stop(); }
         _root.Width = width / scale;
         _root.Height = height / scale;
         AppWindow.ResizeClient(new(width, height));
@@ -312,7 +342,7 @@ internal sealed class Banner : Window
         var bitmap = new RenderTargetBitmap();
         try
         {
-            await bitmap.RenderAsync(_root, (int)Math.Round(width * 3 / scale), (int)Math.Round(height * 3 / scale));
+            await bitmap.RenderAsync(_root, (int)Math.Round(width * 4 / scale), (int)Math.Round(height * 4 / scale));
             var buffer = await bitmap.GetPixelsAsync();
             if (_closed || revision != _revision) return;
             var ink = Resolve(buffer.ToArray(), bitmap.PixelWidth, bitmap.PixelHeight, width, height, light);
@@ -322,14 +352,30 @@ internal sealed class Banner : Window
                 _glass.Start(x, y, width, height, light);
                 _key = (x, y, width, height, light);
             }
+            _animate = Capture ? _play : _settings.AnimationsEnabled;
             if (!_ready || type == "status" || !_running)
             {
-                _holdOnly = _ready && !Capture && !_last.B("preview");
-                _animate = Capture ? _play : _settings.AnimationsEnabled;
+                double oldTime = _motion.Elapsed.TotalMilliseconds;
+                bool continueEntry = _ready && !_holdOnly && oldTime + _entryOffset < StatusHud.FadeInMs;
+                _entryOffset = continueEntry ? oldTime + _entryOffset : 0;
+                _holdOnly = _ready && !continueEntry && _opacity >= .9999 && _scale >= .9999;
+                if (!continueEntry)
+                    _resume = _ready && !_holdOnly ? (_scale, _dy, _opacity, _glass.Focus) : null;
+                _blendAt -= oldTime;
                 _motion.Restart();
-                Frame(_animate && !_holdOnly ? 0 : StatusHud.FadeInMs, false, ink);
             }
-            else _glass.Present(ink, _scale, _dy, _opacity);
+            if (_target == null || !_target.AsSpan().SequenceEqual(ink))
+            {
+                _blend = _animate && _ink?.Length == ink.Length
+                    ? new InkTransition(_ink, ink, width, height) : null;
+                _target = ink;
+                _blendAt = _motion.Elapsed.TotalMilliseconds;
+            }
+            _glass.Actionable = _last.S("kind") == "moved" && !Capture;
+            double time = _motion.Elapsed.TotalMilliseconds;
+            bool leaving = _animate && time >= ExitStart;
+            Frame(leaving ? time - ExitStart : _animate && !_holdOnly ? time + _entryOffset : StatusHud.FadeInMs,
+                leaving, _blend == null ? ink : null);
             _ready = true;
             if (!Capture || _play || StatusGlass.Measure) StartClock();
             if (StatusGlass.Measure) Send(new { type = "running", x, y, width, height });
