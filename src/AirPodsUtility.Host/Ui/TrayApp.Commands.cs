@@ -270,7 +270,7 @@ internal sealed partial class TrayApp
     // A live ACL can outlast the playback endpoint. Confirm both, then attach control.
     private async Task<bool> ConnectAudioAsync(ulong address, bool once = false)
     {
-        using var cancel = new CancellationTokenSource(LinkWait);
+        using var cancel = new CancellationTokenSource(once ? TimeSpan.FromSeconds(26) : LinkWait);
         var link = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var attached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _connectCancels[address] = cancel;
@@ -282,7 +282,14 @@ internal sealed partial class TrayApp
         try
         {
             bool linked = _connections.IsLinkUp(address);
-            if (!await _connections.Playback.EnsureAsync(address, linked, cancel.Token, once: once)) return false;
+            if (!await _connections.Playback.EnsureAsync(address, linked, cancel.Token, once: once))
+            {
+                // A page timeout ends within the normal budget. If the ACL is
+                // already up, let profile discovery finish without paging again.
+                if (!once || !_connections.IsLinkUp(address) ||
+                    !await _connections.Playback.WaitAsync(address, true, TimeSpan.FromSeconds(15), cancel.Token))
+                    return false;
+            }
             await RestoreOutputAsync(address);
             if (!_connections.IsLinkUp(address)) await link.Task.WaitAsync(cancel.Token);
             cancel.Token.ThrowIfCancellationRequested();
@@ -502,6 +509,8 @@ internal sealed partial class TrayApp
     {
         Func<HostSettings, HostSettings>? change = name switch
         {
+            "reconnectOnPlayback" when value.ValueKind is JsonValueKind.True or JsonValueKind.False &&
+                HostSettings.SupportsSeamless(address) => s => s with { ReconnectOnPlayback = value.GetBoolean() },
             "disableHandsFree" when value.ValueKind is JsonValueKind.True or JsonValueKind.False && value.GetBoolean() is var off => s => s with { DisableHandsFree = off },
             "lowLatency" when value.ValueKind is JsonValueKind.True or JsonValueKind.False && value.GetBoolean() is var on => s => s with { LowLatency = on },
             "lowLatencyMic" when value.ValueKind is JsonValueKind.True or JsonValueKind.False && value.GetBoolean() is var micOn => s => s with { LowLatencyMic = micOn },

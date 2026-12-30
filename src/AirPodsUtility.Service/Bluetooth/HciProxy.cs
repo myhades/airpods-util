@@ -1012,7 +1012,7 @@ internal sealed partial class HciProxy
                         // 0x14 is ambiguous. Accept it only after an explicit three-host
                         // table removed Windows from a previously confirmed dual link.
                         bool swapped = link.Routing == null && Environment.TickCount64 < link.HandoffUntil;
-                        bool candidate = link.Did?.KeepHandsFreeControl == true &&
+                        bool candidate = link.MediaReturn && link.Did?.KeepHandsFreeControl == true &&
                             ((e[5] is 0x08 or 0x13 && (link.Routing is { Call: false } || swapped)) ||
                              (e[5] == 0x14 && swapped && link.YieldedSlot)) &&
                             !link.CallAudio && link.Voice == null &&
@@ -1943,6 +1943,7 @@ internal sealed partial class HciProxy
         public bool Central;
         public ushort SupervisionSlots;
         public bool SupervisionRequested;
+        public bool MediaReturn;
         public bool Encrypted;
         /// <summary>Call audio (SCO/eSCO) is being set up or is up on this link.</summary>
         public bool CallAudio;
@@ -2089,6 +2090,8 @@ internal sealed class AapChannel
         packet.CopyTo(m, 1);
         Post(m);
     }
+
+    public void SendLocalSource(bool active) => Post([Protocol.LocalSource, active ? (byte)1 : (byte)0]);
 
     public void SendDualHost(bool active) => Post([Protocol.DualHost, active ? (byte)1 : (byte)0]);
 

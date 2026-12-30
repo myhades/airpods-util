@@ -10,6 +10,8 @@ EXPORTS
     apu_media_resume_paused
     apu_media_forget
     apu_standby_route
+    apu_standby_prime
+    apu_standby_volume
     apu_audio_intent
     apu_audio_is_default_output
     apu_fp_set_ftz_daz

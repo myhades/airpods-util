@@ -105,6 +105,18 @@ static async Task TestChannelAsync(SettingsStore store, CancellationToken ct)
 
     session.Start(TimeSpan.FromSeconds(6));
     await Expect(Aap.Handshake);
+    var enable = session.ConfigureReturnAsync(true);
+    await Expect([ServicePipes.MediaReturn, 1]);
+    await enable;
+    await server.WriteAsync(new byte[] { ServicePipes.DualHost, 1 }, ct);
+    await server.WriteAsync(new byte[] { ServicePipes.LocalSource, 1 }, ct);
+    while (!session.WindowsPlaying) await Task.Delay(1, ct);
+    if (!session.DualHost) throw new InvalidOperationException("Missing dual-host marker");
+    await server.WriteAsync(new byte[] { ServicePipes.LocalSource, 0 }, ct);
+    while (session.WindowsPlaying) await Task.Delay(1, ct);
+    var disable = session.ConfigureReturnAsync(false);
+    await Expect([ServicePipes.MediaReturn, 0]);
+    await disable;
     var silent = session.ProbeAsync();
     await Expect([4, 0, 4, 0, 7, 0]);
     await Expect([4, 0, 4, 0, 5, 0]);
@@ -255,7 +267,8 @@ try
     if (!store.Ui.HideTray || !store.Ui.Overlay || store.Ui.OverlayPosition != "topRight" || store.LoadFailed)
         throw new InvalidOperationException($"Settings read failed {store.Ui}");
     const ulong address = 0x1234567890AB;
-    store.Set(address, HostSettings.Default with { MicMode = MicMode.WideSpectrum, LowLatency = true });
+    if (store.Get(address).ReconnectOnPlayback) throw new InvalidOperationException("New devices should not opt in");
+    store.Set(address, HostSettings.Default with { MicMode = MicMode.WideSpectrum, LowLatency = true, ReconnectOnPlayback = true });
     store.SetEarDetection(address, false);
     store.SetMicSide(address, MicSide.Left);
     store.SetStemModes(address, StemModes.Transparency | StemModes.NoiseCancellation);
@@ -263,7 +276,8 @@ try
     {
         store.SetUi(store.Ui with { HideTray = false, OverlayDisabled = true, OverlayPosition = position });
         var loaded = OpenStore();
-        if (loaded.Ui != store.Ui || !loaded.Get(address).LowLatency || loaded.Get(address).MicMode != MicMode.WideSpectrum ||
+        if (!loaded.Get(address).ReconnectOnPlayback || loaded.Get(address + 1).ReconnectOnPlayback ||
+            loaded.Ui != store.Ui || !loaded.Get(address).LowLatency || loaded.Get(address).MicMode != MicMode.WideSpectrum ||
             loaded.GetEarDetection(address) || loaded.GetMicSide(address) != MicSide.Left ||
             loaded.GetStemModes(address) != (StemModes.Transparency | StemModes.NoiseCancellation) ||
             File.ReadAllText(file).Contains("\"mic\"", StringComparison.Ordinal))

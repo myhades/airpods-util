@@ -185,7 +185,11 @@ internal sealed class AapPipeServer(HciProxy hci)
                 {
                     break;
                 }
-                if (buffer[0] == Protocol.PlaybackReply)
+                if (buffer[0] == Protocol.MediaReturn)
+                {
+                    if (n == 2) hci.SetMediaReturn(ch, buffer[1] == 1);
+                }
+                else if (buffer[0] == Protocol.PlaybackReply)
                 {
                     hci.OnPlaybackReply(ch, buffer.AsSpan(0, n));
                 }

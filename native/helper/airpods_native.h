@@ -49,6 +49,8 @@ int32_t __stdcall apu_media_resume_paused(void);
 // Forgets the remembered sessions without resuming them and stops watching.
 void __stdcall apu_media_forget(void);
 // Address 0 checks the default multimedia endpoint. Routing snapshot: idle, system, unknown app, media, fullscreen app (0..4), or negative HRESULT.
+int32_t __stdcall apu_standby_prime(uint64_t btAddress, void* stop);
+int32_t __stdcall apu_standby_volume(uint64_t btAddress, void* stop, void* synced);
 int32_t __stdcall apu_standby_route(uint64_t btAddress, int32_t action);
 int32_t __stdcall apu_audio_intent(uint64_t btAddress);
 // Returns 1 if the default eConsole render endpoint (the endpoint Windows plays to) belongs to the

@@ -209,6 +209,7 @@ internal sealed class MessageWriter
     public static void WriteHost(Utf8JsonWriter w, HostSettings host)
     {
         w.WriteStartObject("host");
+        w.WriteBoolean("reconnectOnPlayback", host.ReconnectOnPlayback);
         w.WriteBoolean("disableHandsFree", host.DisableHandsFree);
         w.WriteBoolean("lowLatency", host.LowLatency);
         w.WriteBoolean("lowLatencyMic", host.LowLatencyMic);
@@ -276,6 +277,7 @@ internal sealed class MessageWriter
         w.WriteString("art", model.Art);
         WriteCaps(w, d.Capabilities, d.ModelNumber);
         w.WriteString("conn", conn);
+        w.WriteBoolean("seamless", HostSettings.SupportsSeamless(d.Address));
         w.WriteBoolean("hasKeys", d.HasKeys);
         if (batteries is { } b)
         {

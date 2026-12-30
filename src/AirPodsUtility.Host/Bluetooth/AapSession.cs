@@ -124,6 +124,15 @@ public sealed class AapSession : IAsyncDisposable
     /// <summary>Every inbound packet (including 0x58 mic audio), before it is parsed.</summary>
     public event PacketHandler? PacketReceived;
     internal volatile bool DualHost;
+    internal volatile bool WindowsPlaying;
+    internal volatile bool PrimingPlayback;
+
+    internal async Task ConfigureReturnAsync(bool enabled)
+    {
+        try { await WriteMessageAsync(new byte[] { ServicePipes.MediaReturn, enabled ? (byte)1 : (byte)0 }, false, default); }
+        catch (ObjectDisposedException) { }
+    }
+
     internal event Action<ulong>? RemoteDualLoss;
 
     /// <summary>At most one per inbound packet or command; never raised when nothing changed.</summary>
@@ -569,6 +578,11 @@ public sealed class AapSession : IAsyncDisposable
                     Log.Warn("aap", $"read: channel ended, Win32 error {error}{(error == 0 ? " (closed by the AirPods)" : "")}");
                     return SessionEnd.Failed;
                 }
+                if (_readBuffer[0] == ServicePipes.LocalSource && count == 2)
+                {
+                    WindowsPlaying = _readBuffer[1] == 1;
+                    continue;
+                }
                 if (_readBuffer[0] == ServicePipes.DualHost && count == 2)
                 {
                     DualHost = _readBuffer[1] == 1;
@@ -658,7 +672,15 @@ public sealed class AapSession : IAsyncDisposable
         try
         {
             var ct = _life.Token;
-            int intent = await Task.Run(() => Native.apu_audio_intent(Address), ct).ConfigureAwait(false);
+            int intent = await Task.Run(() =>
+            {
+                // Consume only the previously confirmed media intent for this
+                // connection. Windows can briefly remove the original mixer
+                // session while migrating it between the two render endpoints.
+                if (PrimingPlayback && Native.apu_standby_route(Address, 0) == 2)
+                    return 3;
+                return Native.apu_audio_intent(Address);
+            }, ct).ConfigureAwait(false);
             byte[] message = new byte[6];
             message[0] = ServicePipes.PlaybackReply;
             BinaryPrimitives.WriteInt32LittleEndian(message.AsSpan(1), id);

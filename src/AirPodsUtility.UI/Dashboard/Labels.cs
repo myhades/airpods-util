@@ -21,6 +21,8 @@ public sealed partial class Dashboard
 
     private static readonly Dictionary<string, string> Chinese = new()
     {
+        ["Seamless Connection"] = "无缝连接", ["Reconnect on Playback"] = "播放时重新连接",
+        ["If you use three or more devices, reconnect your AirPods when you play media on this PC."] = "使用三台或更多设备时，在这台电脑上播放媒体即可重新连接 AirPods。",
         ["Listening Modes"] = "聆听模式", ["Listening Mode Cycle"] = "循环切换聆听模式",
         ["Microphone Modes"] = "麦克风模式", ["Microphone Mode Cycle"] = "循环切换麦克风模式",
         ["Listening Mode Button"] = "聆听模式按钮", ["Automatic Head Detection"] = "自动头部检测",
@@ -44,6 +46,8 @@ public sealed partial class Dashboard
 
     private static readonly Dictionary<string, string> German = new()
     {
+        ["Seamless Connection"] = "Nahtlose Verbindung", ["Reconnect on Playback"] = "Bei Wiedergabe erneut verbinden",
+        ["If you use three or more devices, reconnect your AirPods when you play media on this PC."] = "Wenn du drei oder mehr Geräte verwendest, werden deine AirPods bei der Medienwiedergabe auf diesem PC erneut verbunden.",
         ["Listening Modes"] = "Hörmodi", ["Listening Mode Cycle"] = "Hörmodus wechseln",
         ["Microphone Modes"] = "Mikrofonmodi", ["Microphone Mode Cycle"] = "Mikrofonmodus wechseln",
         ["Listening Mode Button"] = "Hörmodustaste", ["Automatic Head Detection"] = "Automatische Kopferkennung", ["Expand"] = "Erweitern", ["Collapse"] = "Reduzieren",

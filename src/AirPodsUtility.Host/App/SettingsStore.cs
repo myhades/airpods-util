@@ -18,6 +18,20 @@ public sealed record HostSettings
     public static readonly HostSettings Default = new();
 
     public bool DisableHandsFree { get; init; } = true;
+    public bool ReconnectOnPlayback { get; init; }
+
+    internal static bool SupportsSeamless(ulong address)
+    {
+        try
+        {
+            var target = Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\AirPodsUtility", "DidTrial", null) as string;
+            return address != 0 && string.Equals(target, $"Apple:{address:X12}", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
     /// <summary>Low audio latency: Windows' sound stream to the pair is kept running.</summary>
     public bool LowLatency { get; init; }
     /// <summary>Low mic latency: the AirPods mic (or HD voice link) streams all the time.</summary>

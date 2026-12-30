@@ -21,8 +21,19 @@ internal sealed partial class HciProxy
         lock (_gate)
             return _links.TryGetValue(link.Handle, out var current) && current == link &&
                 link.Did?.KeepHandsFreeControl == true && link.Central && link.Encrypted &&
-                link.SupervisionSlots == 0x7D00 && link.Routing is { Call: false } &&
+                link.MediaReturn && link.SupervisionSlots == 0x7D00 && link.Routing is { Call: false } &&
                 !link.CallAudio && !link.MicStreaming && !link.MicReported && link.Voice == null;
+    }
+
+    public void SetMediaReturn(AapChannel ch, bool enabled)
+    {
+        lock (_gate)
+        {
+            var link = ch.Link;
+            if (link.Aap != ch || !ch.IsOpen || link.Did?.KeepHandsFreeControl != true) return;
+            link.MediaReturn = enabled;
+            if (enabled) TrySetSupervisionLocked(link);
+        }
     }
 
     private void TrySetSupervisionLocked(Link link)
@@ -61,10 +72,14 @@ internal sealed partial class HciProxy
             AnnounceLocked(link, route, playing);
             TrySetSupervisionLocked(link);
         }
-        else if (opcode == 0x0E && packet.Length == 13 && link.Routing is { } current)
+        else if (opcode == 0x0E && packet.Length == 13)
         {
             ulong source = ReadAddress(packet[6..]);
             int state = packet[12] & 0x1F;
+            // The first source report can precede the peer table after paging.
+            if (link.Did?.KeepHandsFreeControl == true)
+                ch.SendLocalSource(_localAddress != 0 && source == _localAddress && state == 2);
+            if (link.Routing is not { } current) return;
             current.Call = state is not (0 or 2);
             if (state == 2 && source == current.Peer && current.Announced)
                 AnnounceLocked(link, current, false);

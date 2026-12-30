@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using AirPodsUtility.Service;
+using AirPodsUtility.Host.Core;
 
 namespace AirPodsUtility.Host.Audio;
 
@@ -24,10 +25,43 @@ internal sealed class StandbyOutput
         if (alt == 1 && Started.CurrentCount == 0) Started.Release();
     }
 
-    public Task CloseAsync()
+    private CancellationTokenSource? _follow;
+    private Task _volumeTask = Task.CompletedTask;
+    private readonly ManualResetEvent _synced = new(false);
+    public bool VolumeSynced => _synced.WaitOne(0);
+    public bool WasDefault { get; set; }
+    public Task? Restoring { get; set; }
+
+    // Only the active side writes. The connected listener sleeps on a Core
+    // Audio notification; while detached the virtual volume is authoritative.
+    public void FollowVolume()
+    {
+        if (_follow != null || _stop.IsCancellationRequested) return;
+        _synced.Reset();
+        var source = _follow = new CancellationTokenSource();
+        _volumeTask = Task.Factory.StartNew(() =>
+        {
+            int hr = Native.apu_standby_volume(Address, source.Token.WaitHandle.SafeWaitHandle.DangerousGetHandle(),
+                _synced.SafeWaitHandle.DangerousGetHandle());
+            if (hr < 0 && !source.IsCancellationRequested) Log.Warn("standby", $"Volume listener: 0x{hr:X8}");
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    }
+
+    public async Task StopFollowingAsync()
+    {
+        var source = _follow;
+        if (source == null) return;
+        _follow = null;
+        source.Cancel();
+        await _volumeTask;
+        source.Dispose();
+    }
+
+    public async Task CloseAsync()
     {
         _stop.Cancel();
-        return _worker;
+        await StopFollowingAsync();
+        await _worker;
     }
 
     public bool Closed => _worker.IsCompleted;
@@ -274,7 +308,7 @@ internal sealed class StandbyOutput
         }
         if (recipient == 0x01 && (index >> 8) == 2)
         {
-            // Feature unit 2: mute, and volume -60..0 dB in 1 dB steps.
+            // Feature unit 2: volume -60..0 dB with fine steps to preserve the Windows slider.
             int selector = value >> 8;
             if (selector == 1)
             {
@@ -294,7 +328,7 @@ internal sealed class StandbyOutput
                 {
                     return (null, 0);
                 }
-                short v = req switch { 0x81 => _volume, 0x82 => MinVolume, 0x84 => 256, _ => 0 };
+                short v = req switch { 0x81 => _volume, 0x82 => MinVolume, 0x84 => 16, _ => 0 };
                 return ([(byte)v, (byte)(v >> 8)], 0);
             }
         }

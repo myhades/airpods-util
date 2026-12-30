@@ -744,6 +744,15 @@ public sealed partial class Dashboard : Window
             };
             Add(title, toggle, offline: true, subtitle: detail);
         }
+        if (d.B("seamless"))
+        {
+            var section = Label(T("Seamless Connection"), opacity: .68);
+            section.Margin = new(20, 16, 20, 2);
+            rows.Children.Add(section);
+            Add("Reconnect on Playback", Switch(host.B("reconnectOnPlayback"), value =>
+                Send(new { type = "setHostSetting", id, name = "reconnectOnPlayback", value })),
+                offline: true, subtitle: T("If you use three or more devices, reconnect your AirPods when you play media on this PC."));
+        }
         return rows;
     }
 

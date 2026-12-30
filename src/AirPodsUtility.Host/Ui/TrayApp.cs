@@ -181,6 +181,8 @@ internal sealed partial class TrayApp : ApplicationContext
     {
         session.Changed += OnSessionChanged;
         session.RemoteDualLoss += OnRemoteDualLoss;
+        if (_settings.Get(session.Address).ReconnectOnPlayback && HostSettings.SupportsSeamless(session.Address))
+            _ = session.ConfigureReturnAsync(true);
         Volatile.Write(ref _lastAttached, session.Address);
         lock (_linkLock)
         {
@@ -253,6 +255,13 @@ internal sealed partial class TrayApp : ApplicationContext
     // CM notification thread. A link coming up ends a user connect's wait; a drop is only a status change.
     private void OnLinkChanged(ulong address, bool up)
     {
+        if (!up)
+        {
+            _ui.Post(_ =>
+            {
+                if (_standby?.Address == address) _ = _standby.StopFollowingAsync();
+            }, null);
+        }
         if (up)
         {
             _ui.Post(_ => CancelMediaReturn(), null);
@@ -270,6 +279,20 @@ internal sealed partial class TrayApp : ApplicationContext
 
     private void OnHostSettingsChanged(ulong address, HostSettings settings)
     {
+        if (HostSettings.SupportsSeamless(address))
+        {
+            if (_connections.Session is { } session && session.Address == address)
+                _ = session.ConfigureReturnAsync(settings.ReconnectOnPlayback);
+            _ui.Post(_ =>
+            {
+                if (!_settings.Get(address).ReconnectOnPlayback && _standby?.Address == address)
+                {
+                    CancelMediaReturn();
+                    _lastPrepareAt = -10_000;
+                    RetireWhenIdle(_standby);
+                }
+            }, null);
+        }
         lock (_hostSettingsLock)
         {
             _hostSettingsDirty.Add(address);

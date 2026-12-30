@@ -48,16 +48,103 @@ internal sealed partial class TrayApp
         return _closing = output.CloseAsync();
     }
 
-    private async Task RestoreOutputAsync(ulong address)
+    private ulong _returning;
+
+    private void RetireWhenIdle(StandbyOutput output)
     {
-        if (_standby?.Address != address) return;
-        int route = await Task.Run(() => Native.apu_standby_route(address, 2));
-        Log.Info("standby", $"Playback restored, output={route}");
+        if (!output.Active) _ = CloseStandbyAsync();
+        else if (_retiring == null) RetireStandbyAsync(output);
+    }
+
+    private Task RestoreOutputAsync(ulong address)
+    {
+        if (_standby is not { } output || output.Address != address || !output.WasDefault)
+            return Task.CompletedTask;
+        return output.Restoring ??= RestoreOnceAsync(output);
+    }
+
+    private async Task RestoreOnceAsync(StandbyOutput output)
+    {
+        ulong address = output.Address;
+        bool Current() => !_exiting && output == _standby && _connections.IsLinkUp(address);
+        await output.StopFollowingAsync();
+        if (!Current()) return;
+        // Windows may automatically promote the paired output at plug-in even
+        // after we explicitly selected standby while the physical endpoint was absent.
+        // Reassert only for the pending automatic return and only from this pair.
+        bool returning = _returning == address;
+        int route = await Task.Run(() => Native.apu_standby_route(address, returning ? 4 : 0));
+        if (route is not (1 or 2) || !Current()) return;
+        async Task ApplyLevelAsync()
+        {
+            // A newly enumerated USB device can start at 100%. Never send a
+            // level back until this exact fallback received the pair's level.
+            if (!output.VolumeSynced || !Current()) return;
+            int volume = await Task.Run(() => Native.apu_standby_volume(address, 0, 0));
+            if (volume < 0) Log.Warn("standby", $"Volume restore: 0x{volume:X8}");
+        }
+        await ApplyLevelAsync();
+
+        // Opening the physical endpoint is what starts AVDTP. Waiting for
+        // ownership without a separate stream would leave both sides waiting.
+        using var stop = new ManualResetEvent(false);
+        Task<int>? warm = null;
+        AapSession? priming = null;
+        try
+        {
+            if (Current() && route == 2 && returning)
+            {
+                long start = Environment.TickCount64;
+                if (_connections.Session is { } attached && attached.Address == address)
+                {
+                    priming = attached;
+                    priming.PrimingPlayback = true;
+                }
+                warm = Task.Run(() => Native.apu_standby_prime(address, stop.SafeWaitHandle.DangerousGetHandle()));
+                while (Current() && Environment.TickCount64 - start < 3500 && !warm.IsCompleted)
+                {
+                    if (_connections.Session is { } session && session.Address == address)
+                    {
+                        priming = session;
+                        session.PrimingPlayback = true;
+                        if (session.WindowsPlaying) break;
+                    }
+                    await Task.Delay(25);
+                }
+                Log.Info("standby", $"Source confirmed={priming?.WindowsPlaying == true} after {Environment.TickCount64 - start} ms");
+            }
+            if (!Current()) return;
+            if (route == 2)
+            {
+                // Pick up changes made while the A2DP stream was starting.
+                await ApplyLevelAsync();
+                if (!Current()) return;
+                route = await Task.Run(() => Native.apu_standby_route(address, 2));
+            }
+            Log.Info("standby", $"Playback restored, output={route}");
+            if (route == 1 && Current())
+            {
+                output.WasDefault = false;
+                output.FollowVolume();
+                if (warm != null) await Task.Delay(180);
+            }
+        }
+        finally
+        {
+            if (priming != null) priming.PrimingPlayback = false;
+            stop.Set();
+            if (warm != null)
+            {
+                int hr = await warm;
+                if (hr < 0) Log.Warn("standby", $"A2DP priming: 0x{hr:X8}");
+            }
+        }
     }
 
     private bool Eligible(AapSession? session) =>
         !_exiting && session is { DualHost: true, State.PrimaryEar: EarStatus.InEar,
             State.SecondaryEar: EarStatus.InEar } && session.Address == _connectedAddress &&
+        _settings.Get(session.Address).ReconnectOnPlayback &&
         Environment.TickCount64 - _manualDisconnectAt > 3000;
 
     private void UpdateStandby(AapSession? session)
@@ -111,6 +198,7 @@ internal sealed partial class TrayApp
                 if (route < 0) continue;
                 if (route == 1)
                 {
+                    if (output == _standby) output.FollowVolume();
                     Log.Info("standby", "Armed fallback behind AirPods");
                     return;
                 }
@@ -131,7 +219,7 @@ internal sealed partial class TrayApp
     private async void WatchMediaReturnAsync(ulong address)
     {
         long lost = Environment.TickCount64;
-        if (_exiting || _connecting.Count != 0 || lost - _manualDisconnectAt < 30_000) return;
+        if (_exiting || !_settings.Get(address).ReconnectOnPlayback || _connecting.Count != 0 || lost - _manualDisconnectAt < 30_000) return;
         CancelMediaReturn();
         using var watch = _returnWatch = new CancellationTokenSource();
         var ct = watch.Token;
@@ -143,6 +231,9 @@ internal sealed partial class TrayApp
             int route = await Task.Run(() => Native.apu_standby_route(address, 0), ct);
             Log.Info("route", $"Remote dual loss: output={route}, nearby={_nearby.CanReturn(address)}");
             if (output == null || route != 2) return;
+            output.Restoring = null;
+            output.WasDefault = true;
+            await output.StopFollowingAsync();
             long activeSince = 0;
             while (!ct.IsCancellationRequested && !_exiting && _connections.ShownSession == null &&
                    !_connections.IsLinkUp(address) && _connecting.Count == 0)
@@ -172,13 +263,16 @@ internal sealed partial class TrayApp
                 int intent = await Task.Run(() => Native.apu_audio_intent(0), ct);
                 if (gate.Accept(intent) && Environment.TickCount64 - _lastReturnAt >= 6000)
                 {
-                    if (await Task.Run(() => Native.apu_standby_route(address, 0), ct) != 2) return;
+                    if (await Task.Run(() => Native.apu_standby_route(address, 3), ct) != 2) return;
                     if (ct.IsCancellationRequested || _exiting || _connecting.Count != 0 ||
                         _connections.ShownSession != null || Find(address) is not { LinkUp: false } ||
                         !_nearby.CanReturn(address)) return;
                     _lastReturnAt = Environment.TickCount64;
                     Log.Info("route", $"New media after {_lastReturnAt - lost} ms away, requesting audio once");
-                    var error = await ConnectCoreAsync(address, mediaReturn: true);
+                    string? error;
+                    _returning = address;
+                    try { error = await ConnectCoreAsync(address, mediaReturn: true); }
+                    finally { _returning = 0; }
                     if (error == null || ct.IsCancellationRequested) return;
                     // A page timeout must not abandon the protected default or cause
                     // a reconnect loop. A distinct idle -> media edge is required.
