@@ -49,11 +49,66 @@ internal sealed class DeviceIdentity
     private static ushort Le(ReadOnlySpan<byte> p) => BinaryPrimitives.ReadUInt16LittleEndian(p);
     private static ushort Be(ReadOnlySpan<byte> p) => BinaryPrimitives.ReadUInt16BigEndian(p);
 
+    // Passive BR/EDR ATT diagnostics only. Track endpoint direction and opcodes,
+    // never attribute values. Windows remains responsible for the bearer.
+    private ushort _attLocal, _attRemote;
+    private byte _attId;
+    private bool _attOutgoing;
+    private int _attLogBudget;
+
+    private void ObserveAttSignal(bool outgoing, byte code, byte id, ReadOnlySpan<byte> data)
+    {
+        ushort a = Le(data), b = Le(data[2..]);
+        if (code == 2 && b >= 0x40)
+            _trace($"L2CAP {(outgoing ? "Windows" : "peer")} request PSM 0x{a:X4}");
+        if (code == 2 && a == 0x001F && b >= 0x40)
+        {
+            _attId = id;
+            _attOutgoing = outgoing;
+            _attLocal = outgoing ? b : (ushort)0;
+            _attRemote = outgoing ? (ushort)0 : b;
+            _trace(outgoing ? "ATT requested by Windows" : "ATT requested by peer");
+        }
+        else if (code == 3 && data.Length == 8 && id == _attId && outgoing != _attOutgoing &&
+                 b >= 0x40 && b == (outgoing ? _attRemote : _attLocal))
+        {
+            ushort result = Le(data[4..]);
+            if (result == 1) return;
+            if (result == 0 && a >= 0x40)
+            {
+                if (outgoing) _attLocal = a;
+                else _attRemote = a;
+                _attLogBudget = 12;
+                _trace("ATT accepted");
+            }
+            else
+            {
+                _trace($"ATT refused, result {result}");
+                _attLocal = _attRemote = 0;
+            }
+        }
+        else if (code is 6 or 7 && _attLocal != 0 && _attRemote != 0 &&
+                 (outgoing ? a == _attRemote && b == _attLocal : a == _attLocal && b == _attRemote))
+        {
+            _trace(outgoing ? "ATT closed by Windows" : "ATT closed by peer");
+            _attLocal = _attRemote = 0;
+        }
+    }
+
+    internal void ObserveAtt(bool outgoing, ushort cid, ReadOnlySpan<byte> packet)
+    {
+        if (_attLogBudget <= 0 || _attLocal == 0 || _attRemote == 0 ||
+            cid != (outgoing ? _attRemote : _attLocal) || packet.IsEmpty) return;
+        _attLogBudget--;
+        _trace($"ATT {(outgoing ? "out" : "in")} opcode 0x{packet[0]:X2}");
+    }
+
     // Follow only SDP channels initiated by the peer. Windows' own discovery of
     // remote services uses the opposite direction. State dies with the ACL link.
     internal void Signal(bool outgoing, byte code, byte id, ReadOnlySpan<byte> data)
     {
         if (data.Length < 4) return;
+        if (_apple) ObserveAttSignal(outgoing, code, id, data);
         ushort a = Le(data), b = Le(data[2..]);
         if (!outgoing && code == 2 && a == 1 && b >= 0x40)
         {

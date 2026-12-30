@@ -375,13 +375,15 @@ internal sealed partial class HciProxy
     private void OnGatewayDataLocked(Link link, HandsFreeDecline hf, HandsFreeAg ag, ReadOnlySpan<byte> info)
     {
         hf.Received++;
-        foreach ((byte[] reply, AgEvent e) in ag.Feed(info, link.Did?.KeepHandsFreeControl == true && !HdVoiceOn(link.Address)))
+        bool controlOnly = link.Did?.KeepHandsFreeControl == true && !HdVoiceOn(link.Address);
+        foreach ((byte[] reply, AgEvent e) in ag.Feed(info, controlOnly))
         {
             SendGatewayLocked(link, hf, reply);
             switch (e)
             {
                 case AgEvent.Connected:
                     link.GatewayRetries = 0;
+                    if (link.Aap is { IsOpen: true } ch) NotifyOpenLocked(ch);
                     Log.Info("hfp", $"{link.Address:X12}: Hands-Free connected, codecs {string.Join(",", ag.Codecs)}");
                     if (link.VoiceWanted is { } waiting)
                     {
@@ -397,6 +399,21 @@ internal sealed partial class HciProxy
                     NextAttemptLocked(link, v, sameCodec: false);
                     break;
             }
+        }
+        if (controlOnly && ag.PendingBattery)
+            _ = FlushBatteryAsync(link, hf, ag, ++hf.BatteryGeneration);
+    }
+
+    private async Task FlushBatteryAsync(Link link, HandsFreeDecline hf, HandsFreeAg ag, int generation)
+    {
+        await Task.Delay(150).ConfigureAwait(false);
+        lock (_gate)
+        {
+            if (!_links.TryGetValue(link.Handle, out var current) || current != link ||
+                link.Decline != hf || hf.Step != DeclineStep.Open || hf.Gateway != ag ||
+                hf.BatteryGeneration != generation || !ag.PendingBattery) return;
+            Log.Info("hfp", "Acknowledging battery report without CR");
+            foreach (var response in ag.Feed("\r"u8, true)) SendGatewayLocked(link, hf, response.Reply);
         }
     }
 

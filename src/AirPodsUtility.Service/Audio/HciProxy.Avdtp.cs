@@ -68,6 +68,7 @@ internal sealed partial class HciProxy
             NoteWindowsRfcommLocked(link, data);
             return false;
         }
+        link.Did?.ObserveAtt(true, cid, data);
         if (link.Did != null && BinaryPrimitives.ReadUInt16LittleEndian(payload) == data.Length)
             link.Did.Response(cid, payload[4..]);
         if (link.Avdtp is not { } a)

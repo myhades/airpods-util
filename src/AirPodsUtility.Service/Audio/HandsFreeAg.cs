@@ -60,6 +60,26 @@ internal sealed class HandsFreeAg
         return results;
     }
 
+    // Some newer buds omit CR on their single battery indicator. Only flush
+    // this exact command after a quiet interval, never an arbitrary AT fragment.
+    public bool PendingBattery
+    {
+        get
+        {
+            const string prefix = "AT+IPHONEACCEV=1,1,";
+            if (_line.Length <= prefix.Length || _line.Length > prefix.Length + 3) return false;
+            for (int i = 0; i < prefix.Length; ++i)
+                if (_line[i] != prefix[i]) return false;
+            int value = 0;
+            for (int i = prefix.Length; i < _line.Length; ++i)
+            {
+                if (!char.IsAsciiDigit(_line[i])) return false;
+                value = value * 10 + (_line[i] - '0');
+            }
+            return value <= 100;
+        }
+    }
+
     /// <summary>The unsolicited +BCS that asks the AirPods to switch to <paramref name="codec"/>.</summary>
     public byte[] SelectCodec(int codec)
     {

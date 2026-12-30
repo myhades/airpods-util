@@ -384,6 +384,7 @@ internal sealed partial class HciProxy
                 {
                     ushort cid = BinaryPrimitives.ReadUInt16LittleEndian(head[6..]);
                     link.Did?.Request(cid, head[8..]);
+                    link.Did?.ObserveAtt(false, cid, head[8..]);
                     if (link.Routing != null && cid == link.Avdtp?.SignalLocal)
                         ObserveRemoteStreamLocked(link, head[8..]);
                     link.InboundOurs = (link.Aap is { } ch && cid == ch.LocalCid) || (link.Decline is { } decline && cid == decline.LocalCid)
@@ -749,6 +750,12 @@ internal sealed partial class HciProxy
                 link.MicChangedAt = Environment.TickCount64;
             }
             SendL2capLocked(link, ch.RemoteCid, packet);
+            if (link.Did?.KeepHandsFreeControl == true && !link.SubscriptionRetried &&
+                !ch.HasReport && !ch.SubscriptionChecked && packet.StartsWith("\x04\0\x04\0\x0F\0"u8))
+            {
+                ch.SubscriptionChecked = true;
+                _ = CheckSubscriptionAsync(ch);
+            }
             return true;
         }
     }
@@ -1361,7 +1368,14 @@ internal sealed partial class HciProxy
                 }
             }
             if (link.Did?.KeepHandsFreeControl == true)
+            {
+                if (!ch.HasReport && pdu.Length >= 10 && pdu.AsSpan(4).StartsWith("\x04\0\x04\0"u8))
+                {
+                    ch.HasReport = true;
+                    Log.Info("aap", $"Control reports active, first opcode 0x{pdu[8]:X2}");
+                }
                 ObserveRoutingLocked(link, ch, pdu.AsSpan(4));
+            }
             ch.Deliver(pdu[4..]);
         }
         else if (link.Decline is { } decline && cid == decline.LocalCid)
@@ -1529,16 +1543,53 @@ internal sealed partial class HciProxy
         }
     }
 
-    private static void CheckOpenLocked(AapChannel ch)
+    // Configure the channel alongside Windows' profiles, but do not start the
+    // app's short handshake budget while the selected gateway is negotiating.
+    private void CheckOpenLocked(AapChannel ch)
     {
-        if (ch.RemoteConfigured && ch.LocalConfigured && !ch.IsOpen)
+        if (!ch.RemoteConfigured || !ch.LocalConfigured || ch.IsOpen) return;
+        ch.IsOpen = true;
+        if (ch.Link.Did?.KeepHandsFreeControl == true && ch.Link.Decline?.Gateway is { Connected: false })
         {
-            ch.IsOpen = true;
-            ch.Opened.TrySetResult(0);
-            if (ch.Link.CallAudio)
-            {
-                ch.SendCallAudio(true);
-            }
+            Log.Info("aap", "Waiting for Hands-Free control before AAP handshake");
+            _ = GatewayDeadlineAsync(ch);
+            return;
+        }
+        NotifyOpenLocked(ch);
+    }
+
+    private async Task GatewayDeadlineAsync(AapChannel ch)
+    {
+        await Task.Delay(2500).ConfigureAwait(false);
+        lock (_gate)
+        {
+            if (ch.Link.Aap != ch || !ch.IsOpen || ch.Opened.Task.IsCompleted) return;
+            Log.Warn("aap", "Hands-Free control still pending, starting AAP independently");
+            NotifyOpenLocked(ch);
+        }
+    }
+
+    private static void NotifyOpenLocked(AapChannel ch)
+    {
+        if (ch.Opened.TrySetResult(0) && ch.Link.CallAudio) ch.SendCallAudio(true);
+    }
+
+    // Some sessions acknowledge only the handshake and ignore all subscriptions.
+    // Reopen only this channel once per ACL. A late settings report is normal
+    // when other status packets are arriving, so leave those sessions alone.
+    private async Task CheckSubscriptionAsync(AapChannel ch)
+    {
+        await Task.Delay(850).ConfigureAwait(false);
+        lock (_gate)
+        {
+            var link = ch.Link;
+            if (link.Aap != ch || !ch.IsOpen || ch.HasReport || link.SubscriptionRetried ||
+                link.Voice != null || link.VoiceWanted != null || link.CallAudio ||
+                link.MicStreaming || link.MicReported || !link.Encrypted ||
+                !_links.TryGetValue(link.Handle, out var current) || current != link) return;
+            link.SubscriptionRetried = true;
+            Log.Warn("aap", "Handshake only, retrying control channel once on this link");
+            Close(ch);
         }
     }
 
@@ -1879,6 +1930,7 @@ internal sealed partial class HciProxy
         public byte[]? RxPdu;
         public int RxHave;
         public AapChannel? Aap;
+        public bool SubscriptionRetried;
         /// <summary>Windows' cached SDP records of the device list AAP (PSM 0x1001): AirPods.</summary>
         public bool AapDevice;
         public HandsFreeDecline? Decline;
@@ -1930,6 +1982,7 @@ internal sealed partial class HciProxy
         public HandsFreeAg? Gateway;
         /// <summary>Frames the AirPods allow us to send (RFCOMM credits), and their frames not yet given credits back.</summary>
         public int RemoteCredits;
+        public int BatteryGeneration;
         public int Received;
     }
 
@@ -1972,6 +2025,8 @@ internal sealed class AapChannel
     public ushort LocalCid { get; }
     public ushort RemoteCid { get; set; }
     public bool RequestSent { get; set; }
+    public bool SubscriptionChecked { get; set; }
+    public bool HasReport { get; set; }
     public bool RemoteConfigured { get; set; }
     public bool LocalConfigured { get; set; }
     public bool IsOpen { get; set; }

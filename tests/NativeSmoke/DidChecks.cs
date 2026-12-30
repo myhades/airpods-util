@@ -69,6 +69,31 @@ internal static class DidChecks
         if (Select(apple)?.KeepHandsFreeControl != true ||
             Select("Observe:112233445566")?.KeepHandsFreeControl != false)
             throw new InvalidOperationException("Standby gateway scope");
+        foreach (bool outgoing in new[] { false, true })
+        {
+            var trace = new List<string>();
+            var att = DeviceIdentity.Select(peer, apple, trace.Add)!;
+            att.Signal(outgoing, 2, 9, [31, 0, 0x41, 0]);
+            att.Signal(!outgoing, 3, 9, [0, 0, 0x41, 0, 1, 0, 0, 0]);
+            att.Signal(!outgoing, 3, 9, [0x43, 0, 0x41, 0, 0, 0, 0, 0]);
+            att.ObserveAtt(outgoing, 0x43, [2, 1, 2]);
+            att.ObserveAtt(!outgoing, 0x41, [3, 3, 4]);
+            att.Signal(outgoing, 6, 10, [0x43, 0, 0x41, 0]);
+            att.ObserveAtt(outgoing, 0x43, [4, 5, 6]);
+            if (!trace.Contains("ATT accepted") || trace.Count(t => t.Contains("opcode")) != 2 ||
+                !trace[^1].StartsWith("ATT closed")) throw new InvalidOperationException("ATT tracking");
+        }
+        var battery = new HandsFreeAg();
+        if (battery.Feed("AT+IPHONEACCEV=1,1,8"u8, true).Count != 0 || !battery.PendingBattery ||
+            battery.Feed("3"u8, true).Count != 0 || !battery.PendingBattery ||
+            battery.Feed("\r"u8, true).Count != 1 || battery.PendingBattery ||
+            battery.Feed("\r"u8, true).Count != 0) throw new InvalidOperationException("Split battery report");
+        foreach (string partial in new[] { "AT+IPHONEACCEV=1,1,", "AT+IPHONEACCEV=1,1,101", "AT+IPHONEACCEV=1,2,45", "AT+BAC=1,2" })
+        {
+            var parser = new HandsFreeAg();
+            parser.Feed(System.Text.Encoding.ASCII.GetBytes(partial), true);
+            if (parser.PendingBattery) throw new InvalidOperationException("Premature AT reply");
+        }
         var ag = new HandsFreeAg();
         if (ag.Feed("AT+BR"u8, true).Count != 0) throw new InvalidOperationException("Partial AT command");
         var exchange = ag.Feed("SF=1024\rAT+BAC=1,2\rAT+CIND=?\rAT+CIND?\rAT+CMER=3,0,0,1\r"u8, true);
