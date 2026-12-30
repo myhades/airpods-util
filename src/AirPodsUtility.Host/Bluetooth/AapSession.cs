@@ -130,6 +130,52 @@ public sealed class AapSession : IAsyncDisposable
     private Task<nint>? _transport;
     private long _movedAt;
 
+    // Match the observed Mac cadence. Source edges publish a score, but
+    // short sounds and ownership probes must not advertise a media player.
+    private readonly object _presenceLock = new();
+    private bool? _scoredPlaying;
+    private bool _publishedPlayer;
+    private int _sourceEpoch;
+    private long _lastPause = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+    private async Task ReportPresenceAsync()
+    {
+        if (!_seamless || State.Status != SessionStatus.Ready || CallAudio) return;
+        try
+        {
+            int epoch;
+            bool playing;
+            ValueTask<bool> score;
+            lock (_presenceLock)
+            {
+                playing = WindowsPlaying;
+                if (_scoredPlaying == playing) return;
+                _scoredPlaying = playing;
+                epoch = ++_sourceEpoch;
+                score = WriteAsync(Aap.RoutingScore(playing));
+            }
+            if (!await score.ConfigureAwait(false)) return;
+            if (playing)
+            {
+                await Task.Delay(3250, _life.Token).ConfigureAwait(false);
+                if (!WindowsPlaying || CallAudio || Native.apu_audio_intent(Address) != 3) return;
+            }
+            ValueTask<bool> update;
+            lock (_presenceLock)
+            {
+                if (epoch != _sourceEpoch || playing != WindowsPlaying || CallAudio ||
+                    _life.IsCancellationRequested || _publishedPlayer == playing) return;
+                if (!playing) _lastPause = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                _publishedPlayer = playing;
+                update = WriteAsync(Aap.NowPlaying(playing, _lastPause));
+            }
+            if (await update.ConfigureAwait(false))
+                Log.Info("route", $"Now Playing={playing}");
+        }
+        catch (OperationCanceledException) when (_life.IsCancellationRequested) { }
+        catch (Exception e) { Log.Warn("route", $"Presence update failed: {e.Message}"); }
+    }
+
     // One observer per confirmed local playback. The arrow takes ownership
     // of this exact observer before opening a stream can start a new one.
     private void WatchTransport()
@@ -207,7 +253,7 @@ public sealed class AapSession : IAsyncDisposable
         catch (ObjectDisposedException) { }
     }
 
-    internal event Action<AapSession, long, Task<bool>?>? RemoteDualLoss;
+    internal event Action<AapSession, long?, Task<bool>?>? RemoteLoss;
 
     /// <summary>At most one per inbound packet or command; never raised when nothing changed.</summary>
     public event Action<DeviceChange>? Changed;
@@ -644,7 +690,7 @@ public sealed class AapSession : IAsyncDisposable
                     int error = BinaryPrimitives.ReadInt32LittleEndian(_readBuffer.AsSpan(1));
                     if (error == Native.ErrorDeviceNotConnected)
                     {
-                        if (count == 6 && _readBuffer[5] is 1 or 2 && State.Status == SessionStatus.Ready &&
+                        if (count == 6 && _seamless && _readBuffer[5] is 1 or 2 or 3 && State.Status == SessionStatus.Ready &&
                             State.PrimaryEar == EarStatus.InEar && State.SecondaryEar == EarStatus.InEar)
                         {
                             long lost = Environment.TickCount64;
@@ -655,9 +701,11 @@ public sealed class AapSession : IAsyncDisposable
                             {
                                 Volatile.Write(ref _movedAt, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                                 paused = PauseTransport();
-                                Log.Info("route", "Playing host displaced during third-host join");
+                                Log.Info("route", "Playing host displaced during peer join");
                             }
-                            RemoteDualLoss?.Invoke(this, _readBuffer[5] == 2 ? lost : 0, paused);
+                            bool canReturn = _readBuffer[5] != 3 && _settings.Get(Address).ReconnectOnPlayback;
+                            if (paused != null || canReturn)
+                                RemoteLoss?.Invoke(this, canReturn ? (_readBuffer[5] == 2 ? lost : 0) : null, paused);
                         }
                         Log.Warn("aap", "read: channel ended, 1167 (device not connected)");
                         return SessionEnd.LinkLost;
@@ -681,6 +729,7 @@ public sealed class AapSession : IAsyncDisposable
                     bool started = !WindowsPlaying && _readBuffer[1] == 1;
                     WindowsPlaying = _readBuffer[1] == 1;
                     if (started && _seamless) WatchTransport();
+                    _ = ReportPresenceAsync();
                     continue;
                 }
                 if (_readBuffer[0] == ServicePipes.DualHost && count == 2)
@@ -698,6 +747,7 @@ public sealed class AapSession : IAsyncDisposable
                 {
                     bool on = _readBuffer[1] != 0;
                     Volatile.Write(ref _callAudio, on);
+                    if (!on) _ = ReportPresenceAsync();
                     Log.Info("aap", $"call audio {(on ? "starting" : "ended")} on the link");
                     try
                     {
@@ -936,6 +986,7 @@ public sealed class AapSession : IAsyncDisposable
                 return;
             }
             SetStatus(SessionStatus.Ready);
+            _ = ReportPresenceAsync();
             _ = FinishInitialReportAsync(firstSetting.Task, ct);
             if (_resumeHeartRate)
             {

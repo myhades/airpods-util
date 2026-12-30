@@ -116,6 +116,7 @@ internal sealed partial class TrayApp
         ulong address = output.Address;
         bool returning = _returning == address;
         bool Current() => !_exiting && output == _standby && _connections.IsLinkUp(address) &&
+            _settings.Get(address).ReconnectOnPlayback &&
             (!returning || (_returning == address && Environment.TickCount64 < _returnDeadline));
         await output.StopFollowingAsync();
         if (!Current()) return;
@@ -290,16 +291,16 @@ internal sealed partial class TrayApp
         finally { _preparing = false; }
     }
 
-    // The service only marks remote losses of the selected dual-host link.
-    // Wait for Windows to remove its old endpoint before taking the baseline.
-    private void OnRemoteDualLoss(AapSession pair, long requireAfter, Task<bool>? paused)
+    // Both modes retain the exact paused player for an explicit arrow tap.
+    // Only an eligible Active loss supplies a recovery timestamp.
+    private void OnRemoteLoss(AapSession pair, long? requireAfter, Task<bool>? paused)
     {
         bool interrupted = pair.WindowsPlaying;
         var captured = paused == null ? default : pair.TakeTransport();
         _ui.Post(_ =>
         {
             if (captured.Player != null) KeepDisplacedPlayer(pair.Address, pair.ReplacedBy, captured.Player, captured.MovedAt);
-            WatchMediaReturnAsync(pair.Address, requireAfter, interrupted, paused);
+            if (requireAfter is long after) WatchMediaReturnAsync(pair.Address, after, interrupted, paused);
         }, null);
     }
 
@@ -317,7 +318,8 @@ internal sealed partial class TrayApp
         try
         {
             bool media = false;
-            while (!connecting.IsCompleted && !_exiting && _standby == output && output.WasDefault &&
+            while (!connecting.IsCompleted && !_exiting && _settings.Get(address).ReconnectOnPlayback &&
+                _standby == output && output.WasDefault &&
                 output.Restoring == null && !output.Closed && !_cancelled.Contains(address))
             {
                 if (output.Active)
@@ -327,7 +329,7 @@ internal sealed partial class TrayApp
                     {
                         int intent = await Task.Run(() => Native.apu_return_intent(out player));
                         if (media && intent == 3 && !connecting.IsCompleted && _standby == output &&
-                            output.WasDefault && output.Active && output.Restoring == null &&
+                            output.WasDefault && output.Active && output.Restoring == null && _settings.Get(address).ReconnectOnPlayback &&
                             !_exiting && !_cancelled.Contains(address) && Native.apu_standby_route(address, 0) == 2)
                         {
                             var target = player;

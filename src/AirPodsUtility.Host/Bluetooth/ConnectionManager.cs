@@ -500,9 +500,9 @@ public sealed class ConnectionManager : IAsyncDisposable
                 {
                     // HCI and AAP arrive on independent pipes. Closing the reader
                     // here can discard the already queued remote-loss reason.
-                    // Give only this Active session time to drain its final frame.
+                    // Give only this routing session time to drain its final frame.
                     if (ending.State.Status == SessionStatus.Ready && HostSettings.SupportsSeamless(address) &&
-                        Settings.Get(address).ReconnectOnPlayback && !ending.Completion.IsCompleted)
+                        (ending.WindowsPlaying || Settings.Get(address).ReconnectOnPlayback) && !ending.Completion.IsCompleted)
                     {
                         await Task.WhenAny(ending.Completion, Task.Delay(150)).ConfigureAwait(false);
                         Log.Info("conn", $"Link down: terminal report drained={ending.Completion.IsCompleted}");

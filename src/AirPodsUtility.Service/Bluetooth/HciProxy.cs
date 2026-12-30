@@ -1013,11 +1013,15 @@ internal sealed partial class HciProxy
                         // Resource loss often arrives without a final table. Mark uncertain
                         // losses separately: the client must see a new, pair-verified advert.
                         bool swapped = link.Routing == null && Environment.TickCount64 < link.HandoffUntil;
-                        bool eligible = link.MediaReturn && link.Did?.KeepHandsFreeControl == true &&
+                        // A terminal handoff is useful in Standard too. A pause-only
+                        // marker cannot authorize a standby watch or a reconnect.
+                        bool eligible = link.Did?.KeepHandsFreeControl == true &&
                             !link.SourceCall && !link.CallAudio && link.Voice == null &&
                             link.VoiceWanted == null && !link.MicStreaming && !link.MicReported;
                         byte loss = eligible ? SmartRouting.LossMarker(e[5], link.Routing is { Call: false },
-                            swapped, link.YieldedSlot) : (byte)0;
+                            swapped, link.YieldedSlot, link.MediaReturn,
+                            _localAddress != 0 && link.MediaSource == _localAddress,
+                            Environment.TickCount64 < link.IncomingUntil) : (byte)0;
                         if (loss != 0) Log.Info("route", $"Remote loss candidate={loss}, swapped={swapped}, localAudio={_localAddress != 0 && link.MediaSource == _localAddress}");
                         EndVoiceOnLinkLossLocked(link);
                         EndChannelLocked(link, Protocol.ErrorNotConnected, loss);
@@ -1624,7 +1628,7 @@ internal sealed partial class HciProxy
             ch.Link.Routing = null;
             ch.Link.MediaSource = 0;
             ch.Link.SourceCall = false;
-            ch.Link.HandoffUntil = 0;
+            ch.Link.HandoffUntil = ch.Link.IncomingUntil = 0;
             ch.Link.LastTiPi = -1;
             ch.Link.Aap = null;
             ch.Link.MicStreaming = false;
@@ -1945,7 +1949,7 @@ internal sealed partial class HciProxy
         public bool Le { get; } = le;
         public DeviceIdentity? Did;
         public RoutingState? Routing;
-        public long HandoffUntil;
+        public long HandoffUntil, IncomingUntil;
         public bool YieldedSlot;
         public ulong MediaSource;
         public bool SourceCall;

@@ -10,6 +10,17 @@ public sealed record ProximityKeys(byte[] Irk, byte[] EncKey);
 /// <summary>AAP packet bytes and the inbound parser.</summary>
 internal static class Aap
 {
+    // 0x44 carries a length-prefixed host update, separate from peer relays.
+    internal static byte[] RoutingScore(bool playing) =>
+        [4,0,4,0,0x44,0,4,0,2,0,3, playing ? (byte)6 : (byte)2];
+
+    internal static byte[] NowPlaying(bool playing, long lastPause)
+    {
+        byte[] packet = [4,0,4,0,0x44,0,14,0,3,0, playing ? (byte)1 : (byte)2,1,0,0,0,0,0,0,0,0,0,0];
+        BinaryPrimitives.WriteInt64LittleEndian(packet.AsSpan(14), lastPause);
+        return packet;
+    }
+
     // Control-setting ids (opcode 0x09).
     public const byte MicSideId = 0x01;
     public const byte EarDetectionId = 0x0A;

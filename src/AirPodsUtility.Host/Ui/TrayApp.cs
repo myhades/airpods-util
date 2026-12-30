@@ -180,10 +180,12 @@ internal sealed partial class TrayApp : ApplicationContext
     private void OnAttached(AapSession session)
     {
         session.Changed += OnSessionChanged;
-        session.RemoteDualLoss += OnRemoteDualLoss;
+        session.RemoteLoss += OnRemoteLoss;
         session.Moved += OnMoved;
-        if (_settings.Get(session.Address).ReconnectOnPlayback && HostSettings.SupportsSeamless(session.Address))
-            _ = session.ConfigureReturnAsync(true);
+        // An AAP session can be replaced while its ACL survives. Do not
+        // inherit an earlier client's Active preference in Standard.
+        if (HostSettings.SupportsSeamless(session.Address))
+            _ = session.ConfigureReturnAsync(_settings.Get(session.Address).ReconnectOnPlayback);
         Volatile.Write(ref _lastAttached, session.Address);
         lock (_linkLock)
         {
@@ -199,7 +201,7 @@ internal sealed partial class TrayApp : ApplicationContext
     private void OnDetached(AapSession session)
     {
         session.Changed -= OnSessionChanged;
-        session.RemoteDualLoss -= OnRemoteDualLoss;
+        session.RemoteLoss -= OnRemoteLoss;
         session.Moved -= OnMoved;
         MarkDirty(Dirty.Session);
     }
@@ -287,12 +289,13 @@ internal sealed partial class TrayApp : ApplicationContext
                 _ = session.ConfigureReturnAsync(settings.ReconnectOnPlayback);
             _ui.Post(_ =>
             {
-                if (!_settings.Get(address).ReconnectOnPlayback && _standby?.Address == address)
-                {
-                    CancelMediaReturn();
-                    _lastPrepareAt = -10_000;
-                    RetireWhenIdle(_standby);
-                }
+                if (_settings.Get(address).ReconnectOnPlayback) return;
+                if ((_returning == address || _passiveJoin == address) &&
+                    _connectCancels.TryGetValue(address, out var pending)) pending.Cancel();
+                if (_standby?.Address != address) return;
+                CancelMediaReturn();
+                _lastPrepareAt = -10_000;
+                RetireWhenIdle(_standby);
             }, null);
         }
         lock (_hostSettingsLock)

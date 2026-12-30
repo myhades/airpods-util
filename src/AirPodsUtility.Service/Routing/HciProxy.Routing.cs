@@ -58,6 +58,7 @@ internal sealed partial class HciProxy
         if (opcode == 0x2E)
         {
             var hosts = SmartRouting.ReadHosts(packet, _localAddress);
+            link.IncomingUntil = hosts.Incoming ? Environment.TickCount64 + 2000 : 0;
             ulong peer = hosts.Peer;
             long stamp = ((long)packet.Length << 24) | ((long)hosts.LocalState << 16) |
                 ((long)hosts.LocalFlags << 8) | hosts.PeerFlags;
@@ -100,7 +101,7 @@ internal sealed partial class HciProxy
             bool playing = !route.Call && link.MediaSource != peer &&
                 link.Avdtp is { Streaming: true, WindowsStreaming: true };
             Log.Info("route", $"Two connected hosts confirmed. Mac label={route.MacLabel}");
-            SendL2capLocked(link, ch.RemoteCid, SmartRouting.Identity(_localAddress, peer, 0, route.MacLabel));
+            SendL2capLocked(link, ch.RemoteCid, SmartRouting.Identity(_localAddress, peer, 0, route.MacLabel, playing));
             // Synchronize the score without issuing another ownership claim.
             // A new peer can be a manual route while the old stream drains.
             route.Announced = playing;

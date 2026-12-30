@@ -5,6 +5,11 @@ internal static class DidChecks
 {
     private static void CheckRouting()
     {
+        if (!AirPodsUtility.Host.Core.Aap.RoutingScore(false).AsSpan().SequenceEqual(Convert.FromHexString("040004004400040002000302")) ||
+            AirPodsUtility.Host.Core.Aap.RoutingScore(true)[11] != 6 ||
+            !AirPodsUtility.Host.Core.Aap.NowPlaying(true, 0x6B34E00A).AsSpan().SequenceEqual(Convert.FromHexString("0400040044000E000300010100000AE0346B00000000")) ||
+            AirPodsUtility.Host.Core.Aap.NowPlaying(false, 0)[10] != 2)
+            throw new InvalidOperationException("Host priority and playback updates");
         const ulong pc = 0x010203040506, mac = 0x112233445566;
         byte[] report = Convert.FromHexString("040004002E0001020201020304050602001122334455660216");
         if (SmartRouting.OtherHost(report, pc) != mac || SmartRouting.OtherHost(report, mac) != pc ||
@@ -45,6 +50,7 @@ internal static class DidChecks
         if (handoff.RemotePlaying || handoff.Remote != 0 ||
             handoff.Observe(peerAudio, false, true, 53) != mac || !handoff.RemotePlaying)
             throw new InvalidOperationException("Second handoff");
+        table[15] = 2;
         handoff.Observe(table, false, false, 60);
         if (handoff.Replacement(100) != phone || handoff.Replacement(6060) != 0)
             throw new InvalidOperationException("Stale third host");
@@ -60,6 +66,19 @@ internal static class DidChecks
         move.Observe(third, true, false, 2);
         if (move.InterruptedBy(3) != phone || move.InterruptedBy(6002) != 0 || move.Remote != 0)
             throw new InvalidOperationException("Third host inference");
+        // Four entries on the wire, only two connected. The idle tablet
+        // can appear last and must never become the replacement target.
+        byte[] history = [..report, 0x31,0x32,0x33,0x34,0x35,0x36,0,1, 0x21,0x22,0x23,0x24,0x25,0x26,0,1];
+        history[8] = 4;
+        if (SmartRouting.OtherHost(history, pc) != mac) throw new InvalidOperationException("Four-entry dual");
+        move.Observe(history, true, true, 3);
+        byte[] transfer = [..third, 0x31,0x32,0x33,0x34,0x35,0x36,0,1];
+        transfer[8] = 4;
+        move.Observe(transfer, true, false, 4);
+        if (move.InterruptedBy(5) != phone) throw new InvalidOperationException("Idle tablet replaced joining phone");
+        transfer[39] = 1;
+        move.Observe(transfer, true, false, 6);
+        if (move.Replacement(7) != 0) throw new InvalidOperationException("Two joining devices");
         third[15] = 2;
         move.Observe(third, true, false, 4);
         if (move.InterruptedBy(5) != 0) throw new InvalidOperationException("Idle third host");
@@ -83,6 +102,25 @@ internal static class DidChecks
             SmartRouting.LossMarker(0x14, false, false, false) != 0 ||
             SmartRouting.LossMarker(0x16, true, false, false) != 0)
             throw new InvalidOperationException("Standby return scope");
+        foreach (byte reason in new byte[] { 0x08, 0x13, 0x14, 0x15, 0x16 })
+        foreach (bool swapped in new[] { false, true })
+        foreach (bool playing in new[] { false, true })
+            if (SmartRouting.LossMarker(reason, !swapped, swapped, false, false, playing, swapped) !=
+                (reason == 0x14 && swapped && playing ? 3 : 0))
+                throw new InvalidOperationException("Standard must never authorize recovery");
+        // Sole Windows owner, two offline records, Mac manually joining.
+        var solo = new AirPodsUtility.Host.Core.Handoff();
+        solo.Observe(Convert.FromHexString("040004000E0006050403020102"), true, false, 1);
+        byte[] sole = Convert.FromHexString("040004002E000102042122232425260001313233343536000111223344556601000102030405060206");
+        solo.Observe(sole, true, false, 2);
+        if (!SmartRouting.ReadHosts(sole, pc).Incoming || solo.InterruptedBy(558) != mac ||
+            solo.InterruptedBy(2002) != 0 || SmartRouting.LossMarker(0x14, false, false, false, true, true, true) != 3 ||
+            SmartRouting.LossMarker(0x14, false, false, false, true, true, false) != 0)
+            throw new InvalidOperationException("Manual join with a free slot");
+        sole[31] = 0;
+        solo.Observe(sole, true, false, 4);
+        if (SmartRouting.ReadHosts(sole, pc) is { Incoming: true } or { Third: true } || solo.InterruptedBy(6) != 0)
+            throw new InvalidOperationException("History is not an incoming source");
         CheckArbitration(pc, mac);
         byte[] swap = SmartRouting.TakeOver(mac);
         if (swap.Length != 112 || !swap.AsSpan().StartsWith(Convert.FromHexString("040004001000665544332211620001E5")) ||
