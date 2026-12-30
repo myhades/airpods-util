@@ -37,6 +37,14 @@ internal static class DidChecks
         handoff.Observe(Convert.FromHexString("040004000E0000000000000000"), false, true, 30);
         if (handoff.Observe(peerAudio, false, true, 40) != mac || handoff.Remote != mac ||
             handoff.Observe(peerAudio, false, true, 50) != 0) throw new InvalidOperationException("Source change");
+        if (!handoff.RemotePlaying) throw new InvalidOperationException("Remote playback missing");
+        handoff.Observe(Convert.FromHexString("040004000E0000000000000000"), false, true, 51);
+        if (handoff.RemotePlaying || handoff.Remote != mac)
+            throw new InvalidOperationException("Idle display and switch-back target differ");
+        handoff.Observe(Convert.FromHexString("040004000E0006050403020102"), true, true, 52);
+        if (handoff.RemotePlaying || handoff.Remote != 0 ||
+            handoff.Observe(peerAudio, false, true, 53) != mac || !handoff.RemotePlaying)
+            throw new InvalidOperationException("Second handoff");
         handoff.Observe(table, false, false, 60);
         if (handoff.Replacement(100) != phone || handoff.Replacement(6060) != 0)
             throw new InvalidOperationException("Stale third host");
@@ -67,6 +75,11 @@ internal static class DidChecks
             gate.Accept(PlaybackIntent.Application, 7800) || gate.Accept(PlaybackIntent.Application, 8200) ||
             !gate.Accept(PlaybackIntent.Application, 8600) || !new PlaybackGate().Accept(PlaybackIntent.Media, 1) ||
             !new PlaybackGate().Accept(PlaybackIntent.Fullscreen, 1)) throw new InvalidOperationException("Playback timing");
+        var suspended = new PlaybackGate(waitForPause: true);
+        if (suspended.Accept(PlaybackIntent.Media, 0) || suspended.Accept(PlaybackIntent.Fullscreen, 100) ||
+            suspended.Accept(PlaybackIntent.Application, 200) || suspended.Accept(PlaybackIntent.Idle, 300) ||
+            suspended.Accept(PlaybackIntent.SystemSound, 400) || !suspended.Accept(PlaybackIntent.Media, 500))
+            throw new InvalidOperationException("Remote suspend requires a new playback edge");
         var bursts = new PlaybackGate();
         for (int i = 0; i < 30; i++)
             if (bursts.Accept(i % 6 == 5 ? PlaybackIntent.Idle : PlaybackIntent.Application, i * 250))

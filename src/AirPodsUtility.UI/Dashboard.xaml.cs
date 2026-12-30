@@ -541,7 +541,9 @@ public sealed partial class Dashboard : Window
         var action = ActionButton(Local("home." + command, Words(command)), () => Send(new { type = command, id }));
         action.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
         var illustration = ProductImage(d.S("model"), d.S("art"), 48);
-        var identity = Stack(false, 4, name, live ? LiveSubtitle(state) : state);
+        string playingOn = d.S("playingOn");
+        if (live && playingOn.Length > 0) state.Text = playingOn;
+        var identity = Stack(false, 4, name, live && playingOn.Length == 0 ? LiveSubtitle(state) : state);
         illustration.IsHitTestVisible = identity.IsHitTestVisible = false;
         var header = new Grid { ColumnSpacing = 14, VerticalAlignment = VerticalAlignment.Center, Padding = new(0, 7, 0, 7) };
         header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });

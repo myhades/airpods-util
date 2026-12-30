@@ -20,6 +20,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <atomic>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -644,6 +646,83 @@ bool media_is_playing(DWORD pid, void** player) noexcept
     } catch (...) {
         return false;
     }
+}
+
+namespace {
+struct SwitchWatch {
+    uint64_t address;
+    GlobalSystemMediaTransportControlsSession session{nullptr};
+    std::shared_ptr<std::atomic<int64_t>> paused = std::make_shared<std::atomic<int64_t>>(0);
+    winrt::event_token playback{}, media{};
+    ~SwitchWatch() {
+        try { if (playback) session.PlaybackInfoChanged(playback); } catch (...) {}
+        try { if (media) session.MediaPropertiesChanged(media); } catch (...) {}
+    }
+};
+
+int64_t utc_ms() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+}
+}
+
+void* __stdcall apu_watch_switch(uint64_t address)
+{
+    try {
+        auto watch = std::make_unique<SwitchWatch>();
+        void* retained = nullptr;
+        int intent = audio_intent(address, &retained);
+        if (!retained) return nullptr;
+        winrt::attach_abi(watch->session, retained);
+        if (intent != 3 || !is_playing(watch->session)) return nullptr;
+        watch->address = address;
+        // The callbacks retain only a timestamp. Never choose a different
+        // session by app name, even if it belongs to the same browser.
+        auto paused = watch->paused;
+        watch->playback = watch->session.PlaybackInfoChanged([paused](auto const& sender, auto const&) {
+            try {
+                auto status = sender.GetPlaybackInfo().PlaybackStatus();
+                if (status == PlaybackStatus::Paused) {
+                    int64_t empty = 0;
+                    paused->compare_exchange_strong(empty, utc_ms());
+                } else {
+                    paused->store(0);
+                }
+            } catch (...) { paused->store(0); }
+        });
+        watch->media = watch->session.MediaPropertiesChanged([paused](auto const&, auto const&) {
+            if (paused->load() > 0) paused->store(-1);
+        });
+        return watch.release();
+    } catch (...) { return nullptr; }
+}
+
+int32_t __stdcall apu_finish_switch(void* ptr, int64_t movedAt, void** resumed)
+{
+    *resumed = nullptr;
+    std::unique_ptr<SwitchWatch> watch(static_cast<SwitchWatch*>(ptr));
+    if (!watch || !movedAt) return 0;
+    try {
+        winrt::check_hresult(ensure_mta());
+        auto const stopped = watch->paused->load();
+        // The sink yields first, then an idle report, then the new source.
+        if (stopped < movedAt - 1800 || stopped > movedAt + 650 || utc_ms() - movedAt > 13000) return -1;
+        // A transport can stay Playing while rendering nothing or playing to
+        // a different device. Only another stream on this pair can conflict.
+        int intent = apu_audio_intent(watch->address);
+        if (intent < 0 || intent >= 2) return -2;
+        auto info = watch->session.GetPlaybackInfo();
+        if (info.PlaybackStatus() != PlaybackStatus::Paused || !info.Controls().IsPlayEnabled()) return -3;
+        if (apu_standby_route(watch->address, 0) != 1 || watch->paused->load() != stopped) return -4;
+        auto op = watch->session.TryPlayAsync();
+        if (op.wait_for(std::chrono::milliseconds(500)) == winrt::Windows::Foundation::AsyncStatus::Started) {
+            op.Cancel();
+            return 0;
+        }
+        if (!op.GetResults()) return 0;
+        *resumed = winrt::detach_abi(GlobalSystemMediaTransportControlsSession(watch->session));
+        return 1;
+    } catch (...) { return winrt::to_hresult(); }
 }
 
 // Consume only the session retained at the standby playback edge. Never

@@ -54,6 +54,10 @@ int32_t __stdcall apu_standby_volume(uint64_t btAddress, void* stop, void* synce
 int32_t __stdcall apu_standby_route(uint64_t btAddress, int32_t action);
 // A retained playback session must be consumed exactly once by finish_return.
 int32_t __stdcall apu_return_intent(void** player);
+// Retain the unique playing transport on this pair. Finish consumes the handle.
+// Passing a zero handoff timestamp releases it without playing anything.
+void* __stdcall apu_watch_switch(uint64_t btAddress);
+int32_t __stdcall apu_finish_switch(void* watch, int64_t movedAt, void** resumed);
 int32_t __stdcall apu_finish_return(void* player, int32_t pause);
 int32_t __stdcall apu_audio_intent(uint64_t btAddress);
 // Returns 1 if the default eConsole render endpoint (the endpoint Windows plays to) belongs to the

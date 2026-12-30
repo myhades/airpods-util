@@ -22,7 +22,9 @@ internal sealed partial class TrayApp
         else ShowStatus(pair, "disconnected", _locale.Code == "zh-CN" ? "已断开连接" : "Disconnected");
     }
 
-    private void ShowMoved(AapSession pair, ulong peer)
+    private void ShowMoved(AapSession pair, ulong peer) => ShowStatus(pair, "moved", PeerLabel(peer, playing: false));
+
+    private string PeerLabel(ulong peer, bool playing)
     {
         // TiPi has addresses, not model names. Aliases are local to this user.
         string? known = null;
@@ -33,12 +35,18 @@ internal sealed partial class TrayApp
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
         var name = known is "Mac" or "iPhone" or "iPad" or "Apple TV" ? known : null;
-        ShowStatus(pair, "moved", _locale.Code switch
+        if (playing) return _locale.Code switch
+        {
+            "zh-CN" => name == null ? "正在其他设备上播放" : $"正在 {name} 上播放",
+            "de-DE" => name == null ? "Wiedergabe auf anderem Gerät" : $"Wiedergabe auf {name}",
+            _ => name == null ? "Playing on Another Device" : $"Playing on {name}"
+        };
+        return _locale.Code switch
         {
             "zh-CN" => name == null ? "已切换到其他设备" : $"已切换到 {name}",
             "de-DE" => name == null ? "Gerät gewechselt" : $"Jetzt auf {name}",
             _ => name == null ? "Moved to Another Device" : $"Moved to {name}"
-        });
+        };
     }
 
     private async void OnNotification(NativeView pane, PageMessage m)
@@ -46,11 +54,12 @@ internal sealed partial class TrayApp
         if (_overlay != pane || m.Type != "takeBack" || !_prefs.Overlay || _exiting ||
             !Mac.TryParse(m.Id, out ulong id) || id == 0 || _takeBackPair != id ||
             Environment.TickCount64 > _takeBackUntil || !HostSettings.SupportsSeamless(id)) return;
+        Log.Info("route", "Switch back pressed on overlay");
         _takeBackPair = 0;
-        await TakeBackAsync(id);
+        await TakeBackAsync(id, resume: true);
     }
 
-    private async Task TakeBackAsync(ulong id)
+    private async Task TakeBackAsync(ulong id, bool resume = false)
     {
         if (_exiting || Find(id) == null || _connecting.Contains(id) || !_takingBack.Add(id)) return;
         try
@@ -63,24 +72,83 @@ internal sealed partial class TrayApp
             if (_exiting || _connections.Session is not { } pair || pair.Address != id) return;
             if (await Task.Run(() => Native.apu_standby_route(id, 5)) != 1 ||
                 _connections.Session != pair || pair.WindowsPlaying || !HostSettings.SupportsSeamless(id)) return;
-            // Open a silent stream for an explicit handoff. The normal AVDTP
-            // gate still owns START and the takeover message, including call checks.
-            using var stop = new ManualResetEvent(false);
+            // Opening a silent render client here can keep the suspended
+            // mixer alive. Let the original player create the new START.
+            var transport = resume ? pair.TakeTransport() : default;
+            nint resumed = 0;
+            long start = Environment.TickCount64;
+            bool Current() => !_exiting && _connections.Session == pair && !pair.CallAudio && !_mic.Capturing;
             pair.TakingBack = true;
-            var warm = Task.Run(() => Native.apu_standby_prime(id, stop.SafeWaitHandle.DangerousGetHandle()));
             try
             {
-                long until = Environment.TickCount64 + 3000;
-                while (!_exiting && _connections.Session == pair && !warm.IsCompleted &&
-                    !pair.WindowsPlaying && Environment.TickCount64 < until) await Task.Delay(25);
-                if (!_exiting && _connections.Session == pair && pair.WindowsPlaying)
+                ulong peer = pair.Handoff.Remote;
+                if (!Current() || !pair.DualHost || peer == 0) return;
+                Log.Info("route", $"Switch back requested on local endpoint, arrow={resume}");
+                if (!await pair.SwitchBackAsync(peer)) return;
+                bool claimed = false;
+                while (Current() && !pair.WindowsPlaying && pair.DualHost && pair.Handoff.Remote == peer &&
+                    Environment.TickCount64 - start < 2300)
+                {
+                    if (pair.OwnsAudio && !pair.Handoff.RemotePlaying) break;
+                    if (!claimed && Environment.TickCount64 - start >= 250 && pair.Handoff.RemotePlaying && !pair.OwnsAudio)
+                    {
+                        claimed = true;
+                        Log.Info("route", "Switch back: requesting idle ownership");
+                        if (!await pair.WriteAsync(Aap.Setting(6, 1))) return;
+                    }
+                    await Task.Delay(25);
+                }
+                if (!Current() || !pair.WindowsPlaying &&
+                    (!pair.OwnsAudio || pair.Handoff.RemotePlaying || pair.Handoff.Remote != peer)) return;
+
+                if (transport.Player != null)
+                {
+                    var captured = transport;
+                    transport = default;
+                    resumed = await AapSession.FinishTransportAsync(captured.Player, captured.MovedAt);
+                }
+                if (resumed == 0)
+                {
+                    // Ownership may arrive a few hundred milliseconds before
+                    // START completes, even when Toggle leaves playback paused.
+                    while (Current() && pair.OwnsAudio && !pair.WindowsPlaying && !pair.Handoff.RemotePlaying &&
+                        Environment.TickCount64 - start < 1500)
+                        await Task.Delay(25);
+                }
+                else
+                {
+                    // After a remote SUSPEND Windows may keep the existing
+                    // stream. Recheck for fresh RTP once, on this peer only.
+                    bool checkedStream = false;
+                    while (Current() && !pair.WindowsPlaying && !pair.Handoff.RemotePlaying &&
+                        Environment.TickCount64 - start < 4500)
+                    {
+                        if (!checkedStream && Environment.TickCount64 - start >= 1600 &&
+                            pair.DualHost && pair.Handoff.Remote == peer && pair.OwnsAudio)
+                        {
+                            checkedStream = true;
+                            int intent = await Task.Run(() => Native.apu_audio_intent(id));
+                            Log.Info("route", $"Switch back waiting for source, intent={intent}");
+                            if (intent == 3 && Current() && !pair.WindowsPlaying && !pair.Handoff.RemotePlaying &&
+                                pair.OwnsAudio && pair.Handoff.Remote == peer) await pair.SwitchBackAsync(peer);
+                        }
+                        await Task.Delay(30);
+                    }
+                }
+                if (Current() && pair.WindowsPlaying)
                     ShowStatus(pair, "connected", Text("status.connected"));
             }
             finally
             {
                 pair.TakingBack = false;
-                stop.Set();
-                await warm;
+                _ = AapSession.FinishTransportAsync(transport.Player, 0);
+                bool confirmed = _connections.Session == pair && pair.WindowsPlaying;
+                Log.Info("route", $"Switch back confirmed={confirmed}, owner={pair.OwnsAudio}, resumed={resumed != 0}, elapsed={Environment.TickCount64 - start} ms");
+                if (resumed != 0)
+                {
+                    int result = await Task.Run(() => Native.apu_finish_return(resumed, confirmed ? 0 : 1));
+                    if (!confirmed) Log.Warn("route", $"Arrow resume without local source, pause result={result}");
+                }
             }
         }
         catch (Exception ex) { Log.Warn("route", $"Switch back: {ex.Message}"); }

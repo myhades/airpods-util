@@ -88,23 +88,15 @@ internal static class StatusHud
         row.Children.Add(lines);
         if (status.S("kind") == "moved")
         {
-            var back = new Grid { Width = 32, Height = 32, Margin = new(0, 0, 10, 0),
-                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-            back.Children.Add(new Ellipse { Fill = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 0, 122, 255)) });
-            var head = new PathFigure { StartPoint = new(13.5, 7.8) };
-            head.Segments.Add(new LineSegment { Point = new(8, 13.3) });
-            head.Segments.Add(new LineSegment { Point = new(13.5, 18.8) });
-            var shaft = new PathFigure { StartPoint = new(8, 13.3) };
-            shaft.Segments.Add(new LineSegment { Point = new(18.5, 13.3) });
-            shaft.Segments.Add(new BezierSegment { Point1 = new(26, 13.3), Point2 = new(26, 24), Point3 = new(18.5, 24) });
-            shaft.Segments.Add(new LineSegment { Point = new(16, 24) });
-            var curve = new PathGeometry();
-            curve.Figures.Add(head);
-            curve.Figures.Add(shaft);
-            back.Children.Add(new Microsoft.UI.Xaml.Shapes.Path { Data = curve, StrokeThickness = 2.4,
-                Stroke = new SolidColorBrush(Colors.White), StrokeLineJoin = PenLineJoin.Round,
-                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
-            row.Children.Add(back);
+            // Apple AirPods User Guide, Return Headphone Connection artwork
+            // https://ipcdn-web.apple.com/assets/v2/web/eed73747-27d5-4a7d-926b-931459914213
+            using var png = typeof(StatusHud).Assembly.GetManifestResourceStream("ReturnHeadphones.png")!;
+            using var input = png.AsRandomAccessStream();
+            var icon = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage();
+            icon.SetSource(input);
+            row.Children.Add(new Image { Width = 30, Height = 30, Margin = new(0, 0, 11, 0),
+                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
+                Source = icon, UseLayoutRounding = false });
             return row;
         }
         if (status.S("kind") == "disconnected" ||

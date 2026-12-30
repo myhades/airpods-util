@@ -10,6 +10,8 @@ internal sealed class Handoff
     private long _until;
     private bool _wasLocal;
     private long _remote;
+    public bool RemotePlaying => _active && Remote != 0;
+    private volatile bool _active;
     public ulong Remote => (ulong)Volatile.Read(ref _remote);
     public ulong Replacement(long now) => now < _until ? _candidate : 0;
 
@@ -20,6 +22,7 @@ internal sealed class Handoff
         {
             int state = packet[12] & 31;
             // An idle report often falls between the two media reports.
+            _active = state == 2 && !local;
             if (state == 0) return 0;
             ulong source = BinaryPrimitives.ReadUInt64LittleEndian(packet[4..]) >> 16;
             bool moved = _wasLocal && !local && state == 2 && dual;

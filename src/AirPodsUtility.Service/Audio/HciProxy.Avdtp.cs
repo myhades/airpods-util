@@ -75,7 +75,17 @@ internal sealed partial class HciProxy
         {
             return false;
         }
-        if (cid == a.MediaRemote && (link.A2dpHeld || a.Gate != null || a.Starting))
+        if (cid == a.MediaRemote && !a.WindowsStreaming && link.Routing is { } route && data.Length >= 12)
+        {
+            a.LastMediaAt = Environment.TickCount64;
+            if (a.AwaitMedia == route && a.LastMediaAt - route.LastSwitch < 1000 &&
+                a.OwnLabel < 0 && !a.Streaming && !a.Starting && CanSwitch(link, route))
+            {
+                a.WindowsStreaming = true;
+                ReleaseStartLocked(link, a, route);
+            }
+        }
+        if (cid == a.MediaRemote && (link.A2dpHeld || a.Gate != null || a.Starting || a.SwitchAfterSuspend != null))
         {
             link.DroppingPdu = BinaryPrimitives.ReadUInt16LittleEndian(payload) + 4 > payload.Length;
             return true;
@@ -92,9 +102,12 @@ internal sealed partial class HciProxy
         {
             a.Seid = (byte)(data[2] >> 2);
         }
+        if (signal == AvdtpSetConfiguration && data.Length >= 4)
+            a.LocalSeid = (byte)(data[3] >> 2);
         switch (signal)
         {
             case AvdtpStart:
+                a.AwaitMedia = null;
                 a.WindowsStreaming = true;
                 if (link.A2dpHeld)
                 {
@@ -222,7 +235,13 @@ internal sealed partial class HciProxy
         {
             a.Streaming = !accepted;
             ContinueVoiceAfterSuspendLocked(link);
-            if (accepted && !link.A2dpHeld && a.WindowsStreaming)
+            if (a.SwitchAfterSuspend is { } requested)
+            {
+                a.SwitchAfterSuspend = null;
+                if (accepted && a.WindowsStreaming && link.Routing == requested && CanSwitch(link, requested))
+                    ReleaseStartLocked(link, a, requested);
+            }
+            else if (accepted && !link.A2dpHeld && a.WindowsStreaming)
             {
                 // The voice link ended while our SUSPEND was on its way: Windows still plays.
                 SendOwnAvdtpLocked(link, a, AvdtpStart);
@@ -294,6 +313,7 @@ internal sealed partial class HciProxy
             }
             Log.Warn("a2dp", $"{link.Address:X12}: no answer to our AVDTP {(signal == AvdtpSuspend ? "SUSPEND" : "START")}");
             a.OwnLabel = -1;
+            a.SwitchAfterSuspend = null;
             if (a.Starting)
             {
                 a.Streaming = a.WindowsStreaming;
@@ -370,6 +390,7 @@ internal sealed partial class HciProxy
     /// <summary>Windows' view and the AirPods' real state of the A2DP stream on one link.</summary>
     internal sealed class AvdtpState
     {
+        public byte LocalSeid;
         public ushort SignalLocal;
         public ushort SignalRemote;
         public ushort MediaRemote;
@@ -379,6 +400,8 @@ internal sealed partial class HciProxy
         public bool Streaming;
         /// <summary>Windows believes it streams (its START answered, by the AirPods or here).</summary>
         public bool WindowsStreaming;
+        public long LastMediaAt = -1000;
+        public RoutingState? SwitchAfterSuspend, AwaitMedia;
         public int LastWindowsLabel;
         public PlaybackGate? Gate;
         public int Query;

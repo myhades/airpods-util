@@ -10,6 +10,7 @@ internal sealed partial class HciProxy
         public bool Call;
         public bool Announced;
         public bool TakeoverPending;
+        public long LastSwitch = -2000;
     }
 
     private int _playbackQuery;
@@ -99,9 +100,56 @@ internal sealed partial class HciProxy
         Log.Info("route", playing ? "Windows playing" : "Windows idle");
     }
 
+    // A render client can remain open while the other host takes the buds.
+    // In that case opening a second WASAPI stream generates no new START.
+    // Bind the explicit request to the current pair, peer and media channel.
+    private static bool CanSwitch(Link link, RoutingState route) =>
+        link.Did?.KeepHandsFreeControl == true && link.AapDevice && !route.Call &&
+        !link.CallAudio && !link.MicStreaming && !link.MicReported && link.Voice == null &&
+        link.VoiceWanted == null && !link.A2dpHeld && link.Decline?.Gateway is { Connected: true };
+
+    public void SwitchBack(AapChannel ch, ulong peer)
+    {
+        lock (_gate)
+        {
+            var link = ch.Link;
+            if (link.Aap != ch || !ch.IsOpen || link.Routing is not { } route || route.Peer != peer ||
+                !CanSwitch(link, route) || route.Announced || route.TakeoverPending ||
+                link.Avdtp is not { MediaRemote: > 0, SignalRemote: > 0, Seid: > 0, OwnLabel: < 0, Starting: false } a)
+            {
+                Log.Info("route", "Switch back skipped: route changed, busy or already local");
+                return;
+            }
+            long now = Environment.TickCount64;
+            if (now - route.LastSwitch < 1500) return;
+            route.LastSwitch = now;
+            Log.Info("route", $"Switch back: Windows={a.WindowsStreaming}, sink={a.Streaming}, gated={a.Gate != null}, recent media={now - a.LastMediaAt < 500}");
+            if (a.Streaming && a.WindowsStreaming)
+            {
+                // Restart only this A2DP stream. Do not disturb the ACL or HFP.
+                a.SwitchAfterSuspend = route;
+                SendOwnAvdtpLocked(link, a, AvdtpSuspend);
+            }
+            else if (!a.Streaming && (a.WindowsStreaming || now - a.LastMediaAt < 500))
+            {
+                // A remote SUSPEND can race with continued outgoing RTP.
+                a.WindowsStreaming = true;
+                ReleaseStartLocked(link, a, route);
+            }
+            else
+            {
+                // No evidence of a running stream. Allow a short window for
+                // the first actual media packet, without inventing playback.
+                a.AwaitMedia = route;
+            }
+        }
+    }
+
     private void EndRouteLocked(Link link, AvdtpState a)
     {
         if (a.Gate != null) Log.Info("route", "Ended without taking audio");
+        a.SwitchAfterSuspend = a.AwaitMedia = null;
+        a.LastMediaAt = -1000;
         a.Gate = null;
         a.Starting = false;
         // Even if SUSPEND beat the START acknowledgement, the other host has
@@ -110,17 +158,35 @@ internal sealed partial class HciProxy
             AnnounceLocked(link, route, false);
     }
 
-    private void ObserveRemoteStreamLocked(Link link, ReadOnlySpan<byte> data)
+    // Forwarding the remote suspend can leave the Windows source unable to
+    // restart for ~10 s. Acknowledge only a complete, single-SEID request for
+    // the negotiated active source. Hold RTP until Windows stops or a new
+    // playback edge is observed. Calls, closes and aborts stay transparent.
+    private bool ObserveRemoteStreamLocked(Link link, ReadOnlySpan<byte> data, bool complete)
     {
         if (data.Length < 2 || (data[0] & 15) != 0 ||
-            (data[1] & 63) is not (AvdtpSuspend or AvdtpClose or 0x0A)) return;
+            (data[1] & 63) is not (AvdtpSuspend or AvdtpClose or 0x0A)) return false;
         var a = link.Avdtp!;
-        a.Streaming = a.WindowsStreaming = false;
+        bool hold = complete && data.Length == 3 && data[1] == AvdtpSuspend &&
+            a.LocalSeid is > 0 and < 63 && data[2] == a.LocalSeid << 2 &&
+            a.WindowsStreaming && a.Streaming && a.OwnLabel < 0 && !a.Starting &&
+            link.Routing is { } route && CanSwitch(link, route) && _send != null &&
+            link.Aap is { IsOpen: true } && a.SignalRemote != 0 && a.MediaRemote != 0;
+        Log.Info("route", $"Remote AVDTP command={data[1]}, proxy suspend={hold}");
+        a.Streaming = false;
+        a.WindowsStreaming = hold;
+        if (hold)
+            SendL2capLocked(link, a.SignalRemote, [(byte)(data[0] | 2), AvdtpSuspend]);
         EndRouteLocked(link, a);
+        if (hold)
+        {
+            a.PreviousIntent = null;
+            a.Gate = new PlaybackGate(waitForPause: true);
+            _ = CheckPlaybackAsync(link, link.Aap!, a, a.Gate);
+        }
+        return hold;
     }
 
-    // Acknowledge locally first so the mixer actually starts its sessions. Only a real playback
-    // decision releases START to the buds. Never block the radio or poll when no stream is pending.
     private bool GateStartLocked(Link link, AvdtpState a, byte label)
     {
         if (link.Routing == null || link.Aap is not { IsOpen: true } ch ||
@@ -201,6 +267,7 @@ internal sealed partial class HciProxy
 
     private void ReleaseStartLocked(Link link, AvdtpState a, RoutingState? route)
     {
+        a.AwaitMedia = null;
         a.Gate = null;
         if (!a.WindowsStreaming || link.A2dpHeld || a.OwnLabel >= 0 || a.Streaming) return;
         byte[]? takeover = null;

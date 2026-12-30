@@ -221,7 +221,8 @@ internal sealed partial class TrayApp
         if (toggle && attached && !pending)
         {
             if (await _connections.Playback.ReadAsync(address, CancellationToken.None) != true ||
-                !connected || _connections.Session?.Handoff.Remote is > 0 ||
+                !connected || _connections.Session is { Handoff.Remote: > 0 } remote &&
+                (remote.Handoff.RemotePlaying || !remote.OwnsAudio) ||
                 Native.apu_standby_route(address, 0) != 1)
             {
                 await TakeBackAsync(address);

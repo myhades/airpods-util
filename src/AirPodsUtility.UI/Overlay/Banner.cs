@@ -155,7 +155,7 @@ internal sealed class Banner : Window
 
     // Average premultiplied glyph and vector coverage once when the content
     // changes. The live desktop and all animation frames stay at native DPI.
-    private static byte[] Resolve(byte[] source, int sw, int sh, int width, int height, bool light)
+    private static byte[] Resolve(byte[] source, int sw, int sh, int width, int height, bool light, bool moved)
     {
         // RenderAsync takes whole DIPs. At fractional scale factors its output
         // can differ by one pixel, so use the actual sample footprint.
@@ -182,7 +182,7 @@ internal sealed class Banner : Window
             // levels to the local glass. Zero attenuation gives additive
             // coverage in Layer.blend. Keep normal alpha on the coloured arc.
             bool secondary = y >= height / 2 && x > height * .92 && x < width - height * .92;
-            if (!light && (secondary || x >= width - height * .92) && r == g && g == b)
+            if (!light && (secondary || !moved && x >= width - height * .92) && r == g && g == b)
                 a = 0;
             int dst = (y * width + x) * 4;
             result[dst] = (byte)Math.Round(b);
@@ -345,7 +345,7 @@ internal sealed class Banner : Window
             await bitmap.RenderAsync(_root, (int)Math.Round(width * 4 / scale), (int)Math.Round(height * 4 / scale));
             var buffer = await bitmap.GetPixelsAsync();
             if (_closed || revision != _revision) return;
-            var ink = Resolve(buffer.ToArray(), bitmap.PixelWidth, bitmap.PixelHeight, width, height, light);
+            var ink = Resolve(buffer.ToArray(), bitmap.PixelWidth, bitmap.PixelHeight, width, height, light, _last.S("kind") == "moved");
             if (_key != (x, y, width, height, light))
             {
                 _glass.Dispose();

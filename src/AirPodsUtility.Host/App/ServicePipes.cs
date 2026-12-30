@@ -23,6 +23,7 @@ internal static partial class ServicePipes
     public const byte PlaybackQuery = 0x06;
     public const byte DualHost = 0x07;
     public const byte LocalSource = 0x08;
+    public const byte SwitchBack = 0xF6;
     public const byte MediaReturn = 0xF5;
     public const byte PlaybackReply = 0xF4;
     public const byte VoiceControl = 0xF1;

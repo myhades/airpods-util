@@ -88,12 +88,17 @@ internal enum PlaybackIntent : byte { Idle, SystemSound, Application, Media, Ful
 
 // A desktop alert can stay audible for more than 1.2 s. Require a continuous
 // run for unclassified audio only. Never accumulate separate bursts.
-internal sealed class PlaybackGate
+internal sealed class PlaybackGate(bool waitForPause = false)
 {
     private long _first = -1, _last = -1;
 
     internal bool Accept(PlaybackIntent intent, long now)
     {
+        if (waitForPause)
+        {
+            if (intent is PlaybackIntent.Idle or PlaybackIntent.SystemSound) waitForPause = false;
+            return false;
+        }
         if (intent is PlaybackIntent.Media or PlaybackIntent.Fullscreen or PlaybackIntent.Unavailable) return true;
         if (intent != PlaybackIntent.Application)
         {

@@ -267,7 +267,7 @@ internal sealed class MessageWriter
     /// for the pair (display while not attached).
     /// </summary>
     public static void WriteDevice(Utf8JsonWriter w, KnownDevice d, string conn, PodBatteries? batteries, HostSettings host,
-        PodSettings saved, bool earDetection, bool allowOff, MicSide micSide)
+        PodSettings saved, bool earDetection, bool allowOff, MicSide micSide, string? playingOn = null)
     {
         AirPodsModel model = Models.FromModelNumber(d.ModelNumber) ?? Models.Unknown;
         w.WriteStartObject();
@@ -277,6 +277,7 @@ internal sealed class MessageWriter
         w.WriteString("art", model.Art);
         WriteCaps(w, d.Capabilities, d.ModelNumber);
         w.WriteString("conn", conn);
+        if (playingOn != null) w.WriteString("playingOn", playingOn);
         w.WriteBoolean("seamless", HostSettings.SupportsSeamless(d.Address));
         w.WriteBoolean("hasKeys", d.HasKeys);
         if (batteries is { } b)

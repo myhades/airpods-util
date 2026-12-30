@@ -385,9 +385,10 @@ internal sealed partial class HciProxy
                     ushort cid = BinaryPrimitives.ReadUInt16LittleEndian(head[6..]);
                     link.Did?.Request(cid, head[8..]);
                     link.Did?.ObserveAtt(false, cid, head[8..]);
-                    if (link.Routing != null && cid == link.Avdtp?.SignalLocal)
-                        ObserveRemoteStreamLocked(link, head[8..]);
-                    link.InboundOurs = (link.Aap is { } ch && cid == ch.LocalCid) || (link.Decline is { } decline && cid == decline.LocalCid)
+                    bool held = link.Routing != null && cid == link.Avdtp?.SignalLocal &&
+                        ObserveRemoteStreamLocked(link, head[8..], total == 11 && head.Length == 11 &&
+                            BinaryPrimitives.ReadUInt16LittleEndian(head[4..]) == 3);
+                    link.InboundOurs = held || (link.Aap is { } ch && cid == ch.LocalCid) || (link.Decline is { } decline && cid == decline.LocalCid)
                         || (cid == 0x0001 && SignalingIsOursLocked(link, head[8..]))
                         || (cid == 0x0001 && (link.Aap is not null || link.Decline is not null || link.Ids.Count > 0) && HasSeveralCommands(head))
                         || IsOwnAvdtpAnswer(link, cid, head[8..]);
@@ -1404,7 +1405,8 @@ internal sealed partial class HciProxy
         }
         else if (link.Avdtp is { } avdtp && cid == avdtp.SignalLocal)
         {
-            OnOwnAvdtpAnswerLocked(link, pdu.AsSpan(4));
+            // The remote suspend was already answered while classifying this ACL.
+            if ((pdu[4] & 3) != 0) OnOwnAvdtpAnswerLocked(link, pdu.AsSpan(4));
         }
         else
         {

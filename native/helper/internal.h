@@ -11,6 +11,7 @@ HRESULT ensure_mta();
 // CM failure.
 bool find_container_id(uint64_t address, GUID& containerId);
 
+int32_t audio_intent(uint64_t btAddress, void** player);
 bool media_is_playing(DWORD pid, void** player) noexcept;
 
 #endif

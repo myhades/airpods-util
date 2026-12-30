@@ -16,7 +16,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Content Include="../AirPodsUtility.Host/Assets/AirPodsUtility.ico" Link="AirPodsUtility.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
-    <Content Include="Artwork/*.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Artwork/ReturnHeadphones.png" LogicalName="ReturnHeadphones.png" />
+    <Content Include="Artwork/*.png" Exclude="Artwork/ReturnHeadphones.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Fonts/SF-Pro-Display-Regular.otf;Fonts/SF-Pro-Display-Semibold.otf" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.8.260921001" />
   </ItemGroup>

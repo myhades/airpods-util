@@ -126,12 +126,53 @@ public sealed class AapSession : IAsyncDisposable
     public event PacketHandler? PacketReceived;
     internal volatile bool DualHost;
     internal volatile bool WindowsPlaying;
+    internal volatile bool OwnsAudio;
+    private Task<nint>? _transport;
+    private long _movedAt;
+
+    // One observer per confirmed local playback. The arrow takes ownership
+    // of this exact observer before opening a stream can start a new one.
+    private void WatchTransport()
+    {
+        var next = Task.Run(async () =>
+        {
+            await Task.Delay(150).ConfigureAwait(false);
+            if (_life.IsCancellationRequested || !WindowsPlaying) return (nint)0;
+            return Native.apu_watch_switch(Address);
+        });
+        _ = FinishTransportAsync(Interlocked.Exchange(ref _transport, next), 0);
+    }
+
+    internal (Task<nint>? Player, long MovedAt) TakeTransport() =>
+        (Interlocked.Exchange(ref _transport, null), Volatile.Read(ref _movedAt));
+
+    internal static async Task<nint> FinishTransportAsync(Task<nint>? player, long movedAt)
+    {
+        if (player == null) return 0;
+        nint resumed = 0;
+        try
+        {
+            nint watch = await player.ConfigureAwait(false);
+            int result = await Task.Run(() => Native.apu_finish_switch(watch, movedAt, out resumed)).ConfigureAwait(false);
+            if (movedAt != 0) Log.Info("route", $"Arrow resume: matched={watch != 0}, result={result}");
+        }
+        catch (Exception ex) { Log.Warn("route", $"Switch transport: {ex.Message}"); }
+        return resumed;
+    }
     internal volatile bool PrimingPlayback;
     internal volatile bool TakingBack;
     private readonly bool _seamless;
     internal readonly Handoff Handoff = new();
     internal event Action<AapSession, ulong>? Moved;
     internal ulong ReplacedBy { get; private set; }
+
+    internal ValueTask<bool> SwitchBackAsync(ulong peer)
+    {
+        byte[] request = new byte[9];
+        request[0] = ServicePipes.SwitchBack;
+        BinaryPrimitives.WriteUInt64LittleEndian(request.AsSpan(1), peer);
+        return WriteMessageAsync(request, false, _life.Token);
+    }
 
     internal async Task ConfigureReturnAsync(bool enabled)
     {
@@ -546,6 +587,7 @@ public sealed class AapSession : IAsyncDisposable
         finally
         {
             // Always: the service allows one client per channel (170), a leaked pipe fails every re-attach.
+            _ = FinishTransportAsync(Interlocked.Exchange(ref _transport, null), 0);
             _heartRateCts?.Dispose();
             await _stream.DisposeAsync().ConfigureAwait(false);
         }
@@ -589,7 +631,9 @@ public sealed class AapSession : IAsyncDisposable
                 }
                 if (_readBuffer[0] == ServicePipes.LocalSource && count == 2)
                 {
+                    bool started = !WindowsPlaying && _readBuffer[1] == 1;
                     WindowsPlaying = _readBuffer[1] == 1;
+                    if (started && _seamless) WatchTransport();
                     continue;
                 }
                 if (_readBuffer[0] == ServicePipes.DualHost && count == 2)
@@ -705,10 +749,21 @@ public sealed class AapSession : IAsyncDisposable
     {
         Volatile.Write(ref _lastInboundMs, Environment.TickCount64);
         LogInbound(packet);
+        if (_seamless && Aap.IsSetting(packet) && packet[6] == 6)
+        {
+            OwnsAudio = packet[7] == 1;
+            if (TakingBack) Log.Info("route", $"Switch back ownership={OwnsAudio}");
+        }
         if (_seamless && packet.Length >= 6 && packet[4] is 14 or 46)
         {
+            ulong previous = Handoff.RemotePlaying ? Handoff.Remote : 0;
             ulong destination = Handoff.Observe(packet, WindowsPlaying, DualHost, Environment.TickCount64);
-            if (destination != 0) Moved?.Invoke(this, destination);
+            if (previous != (Handoff.RemotePlaying ? Handoff.Remote : 0)) Changed?.Invoke(DeviceChange.Connection);
+            if (destination != 0)
+            {
+                Volatile.Write(ref _movedAt, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                Moved?.Invoke(this, destination);
+            }
         }
         PacketReceived?.Invoke(packet);
         bool isSetting = Aap.IsSetting(packet);

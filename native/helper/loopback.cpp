@@ -429,7 +429,8 @@ int32_t __stdcall apu_standby_route(uint64_t address, int32_t action)
         int const active = id == realId ? 1 : id == standby ? 2 : 0;
         // An explicit switch-back click or Toggle may select this pair even
         // without a standby endpoint. Automatic return cannot use this path.
-        if (action == 5 && real && active != 1) {
+        if (action == 5 && (!real || active == 1)) return active;
+        if (action == 5) {
             auto const select = winrt::create_instance<EndpointPolicy>(__uuidof(PolicyClient));
             winrt::check_hresult(select->SetDefaultEndpoint(realId.c_str(), eConsole));
             winrt::check_hresult(select->SetDefaultEndpoint(realId.c_str(), eMultimedia));
@@ -565,7 +566,7 @@ int32_t __stdcall apu_standby_prime(uint64_t address, void* stop)
 }
 
 // Inspect session metadata only. Never open a capture stream to decide routing.
-static int32_t audio_intent(uint64_t btAddress, void** player)
+int32_t audio_intent(uint64_t btAddress, void** player)
 {
     try {
         winrt::check_hresult(ensure_mta());
