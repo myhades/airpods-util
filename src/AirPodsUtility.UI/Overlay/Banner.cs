@@ -297,7 +297,7 @@ internal sealed class Banner : Window
         }
         if (Capture && type == "testGlass")
         {
-            foreach (string kind in new[] { "connected", "listening", "lowBattery", "connecting", "disconnected" })
+            foreach (string kind in new[] { "connected", "listening", "lowBattery", "charged", "connecting", "disconnected" })
             {
                 var sample = new JsonObject { ["kind"] = kind, ["pct"] = 8,
                     ["battery"] = new JsonObject { ["left"] = new JsonObject { ["pct"] = 88 } } };
@@ -368,7 +368,7 @@ internal sealed class Banner : Window
         }
         if (type == "battery")
         {
-            if (_last == null || _last.S("id") != message.S("id") || _last.S("kind") is "lowBattery" or "connecting" or "disconnected" or "moved") return;
+            if (_last == null || _last.S("id") != message.S("id") || _last.S("kind") is "lowBattery" or "charged" or "connecting" or "disconnected" or "moved") return;
             var prior = StatusHud.Describe(_last);
             _last["battery"] = message["battery"]?.DeepClone();
             if (prior == StatusHud.Describe(_last) || _ready && _running && _motion.Elapsed.TotalMilliseconds >= ExitStart)
@@ -376,7 +376,7 @@ internal sealed class Banner : Window
         }
         else if (type == "status")
         {
-            if (message.S("kind") is not ("connected" or "connecting" or "disconnected" or "lowBattery" or "listening" or "moved")) return;
+            if (message.S("kind") is not ("connected" or "connecting" or "disconnected" or "lowBattery" or "charged" or "listening" or "moved")) return;
             _last = message;
             _play = Capture && message.B("play");
         }

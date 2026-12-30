@@ -39,6 +39,29 @@ internal sealed class ListeningAlert
         now - state.LastEarChangeMs >= SettleMs;
 }
 
+// Only announce a witnessed charging cycle. A first snapshot at 100%, a
+// missing bud and an optimized charge hold below 100% are not completion.
+internal sealed class FullChargeAlert
+{
+    private bool _charging;
+
+    internal bool Observe(Battery left, Battery right, Battery headphone)
+    {
+        bool single = headphone.Percent.HasValue;
+        bool full = single ? headphone.Percent == 100 : left.Percent == 100 && right.Percent == 100;
+        if (full)
+        {
+            bool notify = _charging;
+            _charging = false;
+            return notify;
+        }
+        static bool Charging(Battery b) => b.Status == BatteryStatus.Charging && b.Percent < 100;
+        if (single ? Charging(headphone) : Charging(left) || Charging(right)) _charging = true;
+        else if (single || left.Percent is < 100 || right.Percent is < 100) _charging = false;
+        return false;
+    }
+}
+
 internal sealed class LowBatteryAlert
 {
     private int _buds, _case;

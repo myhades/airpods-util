@@ -14,7 +14,12 @@ public sealed partial class Dashboard : Window
     private readonly HashSet<string> _expanded = [];
     private bool _initialized, _scheduled, _active;
     private string _page = "Devices";
-    private readonly record struct Location(string Page, string Id = "", string Section = "");
+    private readonly record struct Location(string Page, string Id = "", string Section = "")
+    {
+        internal string Key => Page == "Device" ? "Device/" + Id : Page;
+        internal static Location FromKey(string key) => key.StartsWith("Device/", StringComparison.Ordinal)
+            ? new("Device", key[7..]) : new(key);
+    }
     private Location _location = new("Devices");
     private readonly Stack<(Location Location, double Offset)> _history = new();
     private bool _navigating;
@@ -55,13 +60,13 @@ public sealed partial class Dashboard : Window
         Rail.ItemInvoked += async (_, e) =>
         {
             if (e.InvokedItemContainer == QuitItem) await ConfirmQuitAsync();
-            else if (e.InvokedItemContainer is NavigationViewItem { Tag: string page } && page == _page && _location.Id != "")
-                Navigate(new(page));
+            else if (e.InvokedItemContainer is NavigationViewItem { Tag: string key } && _location.Section != "" && key == _location.Key)
+                Navigate(_location with { Section = "" });
         };
         Rail.SelectionChanged += (_, e) =>
         {
-            if (!_navigating && e.SelectedItem is NavigationViewItem { Tag: string page } && page != _page)
-                Navigate(new(page));
+            if (!_navigating && e.SelectedItem is NavigationViewItem { Tag: string key } && key != _location.Key)
+                Navigate(Location.FromKey(key));
         };
         Notice.Closed += (_, _) => DismissNotice();
         _noticeTimer.Tick += (_, _) => DismissNotice();
@@ -223,7 +228,7 @@ public sealed partial class Dashboard : Window
                 var card = (Grid)Body.Children.OfType<Border>().First().Child;
                 if (_batteryStrip != null || card.Children.Count != 2) throw new InvalidOperationException("Stale offline card");
                 var id = _model.Devices.First().S("id");
-                Navigate(new("Devices", id));
+                Navigate(new("Device", id));
                 if (Body.Children.OfType<Border>().Select(x => x.Child).OfType<Grid>()
                     .SelectMany(g => g.Children.OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>()).Any(b => b.IsEnabled))
                     throw new InvalidOperationException("Offline listening controls");
@@ -305,7 +310,7 @@ public sealed partial class Dashboard : Window
             if (message.B("expanded") && _page == "Settings") _expanded.Add("overlay");
             if (message["section"] != null)
             {
-                Navigate(new("Devices", _model.Devices.First().S("id"), message.S("section")));
+                Navigate(new("Device", _model.Devices.First().S("id"), message.S("section")));
                 return;
             }
             Render();
@@ -313,6 +318,7 @@ public sealed partial class Dashboard : Window
         }
         if (type == "volume") { UpdateVolume(message); return; }
         _model.Update(message);
+        if (type is "init" or "devices") SyncDeviceItems();
         if (type == "devices" && _location.Id != "" && !_model.Devices.Any(d => d.S("id") == _location.Id))
         {
             Navigate(new("Devices"), 0);
@@ -345,9 +351,9 @@ public sealed partial class Dashboard : Window
         if (type is "ear" or "accent" or "heartRate"
             || type == "mic"
             || (type == "hotkeys" && _page != "Hotkeys")
-            || (type == "devices" && _page is not ("Devices" or "Hotkeys"))
+            || (type == "devices" && _page is not ("Device" or "Devices" or "Hotkeys"))
             || (type is "state" or "hostSettings" or "checking" or "caps" or "settings" or "listeningMode"
-                && _page != "Devices")) return;
+                && _page is not ("Device" or "Devices"))) return;
         if (_scheduled) return;
         _scheduled = true;
         DispatcherQueue.TryEnqueue(() => { _scheduled = false; Render(); });
@@ -375,10 +381,24 @@ public sealed partial class Dashboard : Window
         var card = (Grid)Body.Children.OfType<Border>().First().Child;
         InvokeButton((Button)card.Children[0]);
         await Task.Delay(250);
-        if (_location.Id == "" || !TitleStrip.IsBackButtonEnabled) throw new InvalidOperationException("Device navigation");
+        if (_location.Id == "" || _page != "Device" || Rail.SelectedItem is not NavigationViewItem selected ||
+            (string)selected.Tag != _location.Key || !TitleStrip.IsBackButtonEnabled) throw new InvalidOperationException("Device navigation");
         Back();
         await Task.Delay(250);
-        if (_location.Id != "") throw new InvalidOperationException("Device back");
+        if (_location.Id != "" || Rail.SelectedItem != Rail.MenuItems[0]) throw new InvalidOperationException("Device back");
+        Rail.SelectedItem = selected;
+        if (_location.Key != (string)selected.Tag) throw new InvalidOperationException("Direct device navigation");
+        Navigate(_location with { Section = "Battery" });
+        Scroll.UpdateLayout();
+        var rows = Body.Children.OfType<Border>().Select(b => b.Child).OfType<Grid>().ToArray();
+        if (!ReferenceEquals(Rail.SelectedItem, selected) || rows.Length == 0 || rows[0].ActualHeight < 76)
+            throw new InvalidOperationException("Battery page");
+        var notifications = rows[0].Children.OfType<ToggleSwitch>().Single();
+        Render();
+        if (!ReferenceEquals(notifications, ((Grid)((Border)Body.Children[1]).Child).Children[1]))
+            throw new InvalidOperationException("Switch replaced during refresh");
+        Back();
+        Back();
         Send(new { type = "device" });
     }
 
@@ -401,7 +421,7 @@ public sealed partial class Dashboard : Window
         }
         Rail.IsPaneOpen = true;
         await Task.Delay(330);
-        Rail.SelectedItem = Rail.MenuItems[1];
+        Rail.SelectedItem = Rail.MenuItems[PageIndex("Hotkeys")];
         for (int i = 0; i < 15; i++)
         {
             await Task.Delay(20);
@@ -419,7 +439,7 @@ public sealed partial class Dashboard : Window
 
     private void Warn(string message)
     {
-        if (_page != "Devices") return;
+        if (_page is not ("Device" or "Devices")) return;
         Notice.Visibility = Visibility.Visible;
         Notice.Severity = InfoBarSeverity.Warning;
         Notice.Message = message;
@@ -436,13 +456,13 @@ public sealed partial class Dashboard : Window
     private void Group(string title)
     {
         var label = Label(T(title), opacity: .68);
-        label.Margin = new(0, Body.Children.Count == 0 ? -4 : 18, 0, 5);
-        Body.Children.Add(label);
+        label.Margin = new(0, _rowIndex == 0 ? -4 : 18, 0, 5);
+        AppendRow(label);
     }
 
     private void Setting(string title, FrameworkElement control, string? subtitle = null)
     {
-        Body.Children.Add(Card(SettingRow(title, control, subtitle), 0));
+        AppendRow(Card(SettingRow(title, control, subtitle), 0));
     }
 
     private Grid SettingRow(string title, FrameworkElement control, string? subtitle = null)
@@ -461,14 +481,52 @@ public sealed partial class Dashboard : Window
             text.Children.Add(detail);
         }
         var row = Row(text, control, 20);
-        row.Padding = new(20, 10, 20, 10);
-        row.MinHeight = text.Children.Count > 1 ? 76 : control is ToggleSwitch ? 72 : 64;
+        // Keep the text block's top and bottom insets when a description wraps.
+        bool described = text.Children.Count > 1;
+        double inset = described ? 17 : 12;
+        row.Padding = new(20, inset, 20, inset);
+        row.MinHeight = described ? 76 : 64;
         var picker = control as ComboBox ?? (control as StackPanel)?.Children.OfType<ComboBox>().FirstOrDefault();
         if (control is Slider or DropDownButton || picker is { Width: 240 })
             row.SizeChanged += (_, e) => control.Width = Math.Clamp(e.NewSize.Width - 248, 160, 240);
         if (control is Grid editor && editor.Children[0] is TextBox)
             row.SizeChanged += (_, e) => editor.Width = Math.Clamp((e.NewSize.Width - 40) * .46, 156, 280);
         return row;
+    }
+
+    private int _rowIndex;
+    private Location? _renderedLocation;
+
+    // Keep a switch in the visual tree across device echoes, including during its thumb animation.
+    private void AppendRow(UIElement row)
+    {
+        int index = _rowIndex++;
+        if (index >= Body.Children.Count) { Body.Children.Add(row); return; }
+        if (Body.Children[index] is Border oldCard && row is Border newCard &&
+            SwitchRow(oldCard.Child) is Grid oldRow && SwitchRow(newCard.Child) is Grid newRow &&
+            oldRow.Children[1] is ToggleSwitch previous && newRow.Children[1] is ToggleSwitch next &&
+            AutomationProperties.GetName(previous) == AutomationProperties.GetName(next))
+        {
+            SyncSwitch(previous, next);
+            var text = (StackPanel)oldRow.Children[0];
+            var updated = (StackPanel)newRow.Children[0];
+            if (text.Children.OfType<TextBlock>().Select(t => t.Text)
+                .SequenceEqual(updated.Children.OfType<TextBlock>().Select(t => t.Text))) return;
+            newRow.Children.RemoveAt(0);
+            oldRow.Children[0] = updated;
+            oldRow.Padding = newRow.Padding;
+            oldRow.MinHeight = newRow.MinHeight;
+            return;
+        }
+        Body.Children[index] = row;
+
+        static Grid? SwitchRow(UIElement child)
+        {
+            if (child is StackPanel panel && panel.Children.FirstOrDefault() is Grid top &&
+                top.Children.LastOrDefault() is Grid header) child = header;
+            return child is Grid grid && grid.Children.Count == 2 && grid.Children[0] is StackPanel
+                && grid.Children[1] is ToggleSwitch ? grid : null;
+        }
     }
 
     private void Render()
@@ -482,10 +540,13 @@ public sealed partial class Dashboard : Window
         _batteryStrip = null;
         _volumeTimer.Stop();
         _volume = null;
-        Body.Children.Clear();
+        _rowIndex = 0;
+        if (_renderedLocation != _location || _page is not ("Device" or "Settings")) Body.Children.Clear();
+        _renderedLocation = _location;
         switch (_page)
         {
-            case "Devices":
+            case "Devices": Devices(); break;
+            case "Device":
                 if (_location.Id != "" && _model.Devices.FirstOrDefault(d => d.S("id") == _location.Id) is { } device)
                     DevicePage(device);
                 else Devices();
@@ -493,16 +554,17 @@ public sealed partial class Dashboard : Window
             case "Hotkeys": Hotkeys(); break;
             case "Settings": Settings(); break;
         }
+        while (Body.Children.Count > _rowIndex) Body.Children.RemoveAt(Body.Children.Count - 1);
     }
 
     private void Devices()
     {
         if (Data.B("adapterUnsupported")) Setting("Bluetooth adapter unavailable", ActionButton("Retry", () => Send(new { type = "retryBluetooth" })));
-        if (Data.B("restartPending")) Body.Children.Add(Card(Label("Restart Windows to finish Bluetooth setup.")));
+        if (Data.B("restartPending")) AppendRow(Card(Label("Restart Windows to finish Bluetooth setup.")));
         var devices = _model.Devices
             .OrderByDescending(d => d.S("conn") == "connected").ToArray();
         if (devices.Length == 0)
-            Body.Children.Add(Card(Label(T("No paired AirPods"), opacity: .7)));
+            AppendRow(Card(Label(T("No paired AirPods"), opacity: .7)));
         foreach (var d in devices) DeviceCard(d);
         UpdateCharges();
     }
@@ -532,8 +594,8 @@ public sealed partial class Dashboard : Window
         Grid.SetColumn(action, 2);
         header.Children.Add(action);
         header.Margin = new(16, 0, 52, 0);
-        var open = Chevron(d.S("name"), () => Navigate(new("Devices", id)));
-        Body.Children.Add(Card(new Grid { MinHeight = 76, Children = { open, header } }, 0));
+        var open = Chevron(d.S("name"), () => Navigate(new("Device", id)));
+        AppendRow(Card(new Grid { MinHeight = 76, Children = { open, header } }, 0));
     }
 
     private void Expandable(string id, string title, Grid header, StackPanel rows, double inset = 8)
@@ -595,7 +657,7 @@ public sealed partial class Dashboard : Window
             Animate(motion, rotation, "Angle", angle, open ? 180 : 0, duration);
             motion.Begin();
         };
-        Body.Children.Add(Card(Stack(false, 0, top, reveal), 0));
+        AppendRow(Card(Stack(false, 0, top, reveal), 0));
     }
 
     // A render rebuilds the controls, but the transition clock belongs to the connection.

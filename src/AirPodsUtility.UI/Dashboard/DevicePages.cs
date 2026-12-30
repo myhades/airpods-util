@@ -6,6 +6,38 @@ namespace AirPodsUtility;
 
 public sealed partial class Dashboard
 {
+    // Keep each item's identity stable through name, battery and connection changes.
+    private void SyncDeviceItems()
+    {
+        var devices = _model.Devices.Where(d => d.S("id") != "").ToDictionary(d => "Device/" + d.S("id"));
+        _navigating = true;
+        try
+        {
+            foreach (var item in Rail.MenuItems.OfType<NavigationViewItem>().ToArray())
+            {
+                if (item.Tag is not string key || !key.StartsWith("Device/", StringComparison.Ordinal)) continue;
+                if (devices.Remove(key, out var device)) LabelDevice(item, device);
+                else Rail.MenuItems.Remove(item);
+            }
+            foreach (var (key, device) in devices)
+            {
+                var item = new NavigationViewItem { Tag = key, Icon = Icon("\uE7F6") };
+                LabelDevice(item, device);
+                Rail.MenuItems.Insert(PageIndex("Hotkeys"), item);
+            }
+        }
+        finally { _navigating = false; }
+
+        static void LabelDevice(NavigationViewItem item, JsonObject d)
+        {
+            string name = d.S("name") is { Length: > 0 } label ? label : d.S("model");
+            if (item.Content as string == name) return;
+            item.Content = name;
+            ToolTipService.SetToolTip(item, name);
+            AutomationProperties.SetName(item, name);
+        }
+    }
+
     private void Back()
     {
         if (_dialog != null) return;
@@ -27,11 +59,11 @@ public sealed partial class Dashboard
         if (offset == null) _history.Push((_location, _expanded.Count == 0 ? Scroll.VerticalOffset : 0));
         _expanded.Clear();
         DismissNotice();
-        bool forward = offset == null && (next.Page == _page || PageIndex(next.Page) > PageIndex(_page));
+        bool forward = offset == null && (next.Key == _location.Key || PageIndex(next.Key) > PageIndex(_location.Key));
         _location = next;
         _page = next.Page;
         _navigating = true;
-        try { Rail.SelectedItem = Rail.MenuItems[PageIndex(_page)]; }
+        try { Rail.SelectedItem = Rail.MenuItems[PageIndex(next.Key)]; }
         finally { _navigating = false; }
         TitleStrip.IsBackButtonEnabled = _history.Count != 0;
         Render();
@@ -61,6 +93,25 @@ public sealed partial class Dashboard
         return button;
     }
 
+    private static Grid SlidersIcon()
+    {
+        var grid = new Grid { Width = 18, Height = 18 };
+        foreach (var (x, y) in new[] { (5, 3), (12, 9), (7, 15) })
+        {
+            var line = new Border { Height = 1.25, CornerRadius = new(1), VerticalAlignment = VerticalAlignment.Top,
+                Margin = new(0, y - .625, 0, 0) };
+            var knob = new Border { Width = 4.5, Height = 4.5, CornerRadius = new(2.25),
+                VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new(x - 2.25, y - 2.25, 0, 0) };
+            void Update() => line.Background = knob.Background = (Brush)Application.Current.Resources["TextFillColorPrimaryBrush"];
+            grid.Loaded += (_, _) => Update();
+            grid.ActualThemeChanged += (_, _) => Update();
+            grid.Children.Add(line);
+            grid.Children.Add(knob);
+        }
+        return grid;
+    }
+
     private void Links(string id, params (string Title, string Glyph, bool Show)[] items)
     {
         var rows = Stack(false, 0);
@@ -69,13 +120,13 @@ public sealed partial class Dashboard
             if (!show) continue;
             if (rows.Children.Count > 0) rows.Children.Add(new Border { Height = 1, Margin = new(54,0,0,0),
                 Background = (Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"] });
-            var link = Chevron(T(title), () => Navigate(new("Devices", id, title)));
-            var caption = Stack(true, 16, Icon(glyph, 18), Label(T(title)));
+            var link = Chevron(T(title), () => Navigate(new("Device", id, title)));
+            var caption = Stack(true, 16, glyph == "sliders" ? SlidersIcon() : Icon(glyph, 18), Label(T(title)));
             caption.Margin = new(20,0,42,0);
             caption.IsHitTestVisible = false;
             rows.Children.Add(new Grid { MinHeight = 56, Children = { link, caption } });
         }
-        if (rows.Children.Count > 0) Body.Children.Add(Card(rows, 0));
+        if (rows.Children.Count > 0) AppendRow(Card(rows, 0));
     }
 
     private Slider? _volume;
@@ -151,8 +202,12 @@ public sealed partial class Dashboard
 
     private static FrameworkElement ModeIcon(string mode, ToggleButton owner)
     {
-        if (mode == "off") return Icon("\uE7E8", 18);
         var icon = new Grid { Height = 24, Width = 26, HorizontalAlignment = HorizontalAlignment.Center };
+        if (mode == "off")
+        {
+            icon.Children.Add(Icon("\uE7E8", 21));
+            return icon;
+        }
         var person = Icon("\uE77B", 15);
         person.Margin = new(0,6,0,0);
         icon.Children.Add(person);
@@ -198,6 +253,11 @@ public sealed partial class Dashboard
             button.IsChecked = cycle ? selected.Contains(mode) : state.S("listeningMode") == mode;
             button.IsEnabled = cycle || live;
             button.MinWidth = 0;
+            if (!cycle)
+            {
+                button.VerticalAlignment = VerticalAlignment.Stretch;
+                button.VerticalContentAlignment = VerticalAlignment.Center;
+            }
             button.HorizontalAlignment = cycle ? HorizontalAlignment.Center : HorizontalAlignment.Stretch;
             button.HorizontalContentAlignment = cycle ? HorizontalAlignment.Left : HorizontalAlignment.Center;
             button.Padding = new(4,8,4,8);
@@ -223,7 +283,7 @@ public sealed partial class Dashboard
             grid.ColumnDefinitions.Add(new());
             grid.Children.Add(button);
         }
-        Body.Children.Add(Card(grid, 8));
+        AppendRow(Card(grid, 8));
     }
 
     private void DevicePage(JsonObject d)
@@ -244,7 +304,7 @@ public sealed partial class Dashboard
             UpdateCharges();
         }
         heading.Margin = new(0,0,0,10);
-        Body.Children.Add(heading);
+        AppendRow(heading);
         void Add(string title, Control control, bool offline = false, string? subtitle = null)
         {
             if (control is ComboBox or Slider) control.Width = 240;
@@ -276,7 +336,7 @@ public sealed partial class Dashboard
                     ("Hearing Health", "\uF270", Has("hearingAid") && state.B("hearingAidEnrolled")),
                     ("Controls & Gestures", "\uE815", Has("listeningMode") || state["muteTwice"] != null),
                     ("Accessibility", "\uE776", Has("pressSpeed") || Has("holdDuration") || Has("oneBudAnc") || Has("toneVolume") || state["swipe"] != null));
-                Links(id, ("Battery", "\uE83F", state["chargeLimit"] != null), ("Windows", "\uE782", true));
+                Links(id, ("Battery", "\uE83F", true), ("Advanced", "sliders", true));
                 var info = Stack(false, 0);
                 void Field(string key, string value)
                 {
@@ -289,10 +349,10 @@ public sealed partial class Dashboard
                 Field("Model Number", d.S("number"));
                 Field("Serial Number", current.S("serial"));
                 Field("Version", current.S("firmware"));
-                Body.Children.Add(Card(info, 16));
+                AppendRow(Card(info, 16));
                 var buttons = Stack(true, 8, ActionButton(T("Forget This Device…"), () => EditDevice(d, true)), ConnectionButton(d));
                 buttons.HorizontalAlignment = HorizontalAlignment.Right;
-                Body.Children.Add(buttons);
+                AppendRow(buttons);
                 break;
             case "Audio & Routing":
                 if (Has("personalizedVolume") || Has("conversationAwareness") || state["eq"] != null) Group("Audio");
@@ -349,10 +409,10 @@ public sealed partial class Dashboard
                     value => Send(new { type = "setHoldDuration", value, id }), m => Local("controls." + m, Words(m))), subtitle: T("Adjust the duration required to press and hold on your AirPods."));
                 if (Has("oneBudAnc")) Group("Noise Control");
                 Toggle("oneBudAnc", "Noise Cancellation with One AirPod", "Allow AirPods to be put in noise cancellation mode when only one AirPod is in your ear.");
-                var audio = ActionButton(T("Audio Accessibility Settings"), async () =>
+                var open = ActionButton(Stack(true, 8, Label(T("Open")), Icon("\uE8A7", 14)), async () =>
                     await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:easeofaccess-audio")));
-                audio.HorizontalAlignment = HorizontalAlignment.Stretch;
-                Body.Children.Add(audio);
+                Setting("Audio Accessibility Settings", open);
+                AutomationProperties.SetName(open, T("Open") + " " + T("Audio Accessibility Settings"));
                 if (Has("toneVolume") && (!live || state["toneVolume"] != null)) Add("Tone Volume", Percent(state.N("toneVolume"),
                     value => Send(new { type = "setToneVolume", id, value }), 15), subtitle: T("Adjust the tone volume of sound effects played by AirPods."));
                 if (state["swipe"] != null) Group("Volume Control");
@@ -365,10 +425,13 @@ public sealed partial class Dashboard
                     Add("Time Between Swipes", interval, subtitle: T("To prevent unintended volume adjustments, select preferred wait time between swipes."));
                 }
                 break;
-            case "Battery" when state["chargeLimit"] != null:
+            case "Battery":
+                Add("Charging Notifications", Switch(host?["chargingNotifications"] == null || host.B("chargingNotifications"),
+                    value => Send(new { type = "setHostSetting", id, name = "chargingNotifications", value })),
+                    offline: true, subtitle: T("Receive notifications reminding you to charge your AirPods when the battery is low and when your AirPods have fully charged."));
                 Toggle("chargeLimit", "Optimized Charge Limit", "AirPods can learn from your daily usage and determine when to charge to an optimized limit and when to allow for full charge. This limit adapts to your daily usage and preserves your battery lifespan over time.");
                 break;
-            case "Windows":
+            case "Advanced":
                 if (!Has("noStereoMic") || Has("hdVoice"))
                     Add("Microphone Mode", Choice(["standard", "voiceIsolation", "wideSpectrum"], host.S("micMode"),
                         value => Send(new { type = "setHostSetting", id, name = "micMode", value }), key => Local("mic." + key, Words(key))), offline: true);
@@ -398,7 +461,7 @@ public sealed partial class Dashboard
                 }
                 break;
             default:
-                Body.Children.Add(Card(Label(T("Connect to view these settings."), opacity: .68)));
+                AppendRow(Card(Label(T("Connect to view these settings."), opacity: .68)));
                 break;
         }
     }

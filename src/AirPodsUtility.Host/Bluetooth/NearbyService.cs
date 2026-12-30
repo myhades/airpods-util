@@ -79,6 +79,7 @@ public sealed class NearbyService : IDisposable
     /// the BLE thread on the edge only; handlers must not block. Not raised for single-battery models (no case signal).
     /// </summary>
     public event Action<ulong>? CaseOpened;
+    internal event Action<ulong, PodBatteries>? BatteryChanged;
 
     /// <summary>
     /// "Connected to another device": the pair's proximity adverts are seen (resolved with its keys, last one less
@@ -354,6 +355,8 @@ public sealed class NearbyService : IDisposable
         bool changed;
         bool nearbyChanged;
         ulong caseOpened = 0;
+        ulong batteryAddress = 0;
+        PodBatteries report = default;
         lock (_lock)
         {
             if (!_resolved.TryGetValue(address, out Pair? pair))
@@ -382,6 +385,13 @@ public sealed class NearbyService : IDisposable
             bool wasOpen = pair.LidOpen;
             bool wasBudInCase = pair.BudInCase;
             changed = Update(pair, data, model, batteries);
+            // Reuse verified advertisements even when a closed lid hides the connection offer.
+            if (!pair.LinkUp && pair.LastBattery != batteries)
+            {
+                batteryAddress = pair.Address;
+                pair.LastBattery = report = batteries;
+            }
+            if (pair.LinkUp) pair.LastBattery = default;
             nearbyChanged = pair.Nearby != wasNearby || wasBudInCase != pair.BudInCase;
             if (((!wasOpen && pair.LidOpen) || (wasBudInCase && !pair.BudInCase)) && Models.FromModelNumber(pair.ModelNumber)?.SingleBattery != true)
             {
@@ -393,6 +403,7 @@ public sealed class NearbyService : IDisposable
             }
         }
         Raise(changed, nearbyChanged);
+        if (batteryAddress != 0) BatteryChanged?.Invoke(batteryAddress, report);
         if (caseOpened != 0)
         {
             CaseOpened?.Invoke(caseOpened);
@@ -696,6 +707,7 @@ public sealed class NearbyService : IDisposable
         public long LastSeen { get; set; }
         public int Generation { get; set; }
         public NearbyOffer? Offer { get; set; }
+        public PodBatteries LastBattery { get; set; }
         public bool Nearby => Present && !LinkUp && !InClosedCase;
         /// <summary>Completed when the link comes up during a connect; cancelled to abandon the connect.</summary>
         public TaskCompletionSource? Link { get; set; }

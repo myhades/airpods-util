@@ -229,6 +229,7 @@ internal sealed class MessageWriter
     public static void WriteHost(Utf8JsonWriter w, HostSettings host)
     {
         w.WriteStartObject("host");
+        w.WriteBoolean("chargingNotifications", host.ChargingNotifications);
         w.WriteBoolean("reconnectOnPlayback", host.ReconnectOnPlayback);
         w.WriteBoolean("disableHandsFree", host.DisableHandsFree);
         w.WriteBoolean("lowLatency", host.LowLatency);

@@ -32,6 +32,8 @@ public sealed partial class Dashboard
         ["Hearing Health"] = "听力健康",
         ["Controls & Gestures"] = "控制与手势",
         ["Accessibility"] = "辅助功能",
+        ["Advanced"] = "高级", ["Open"] = "打开", ["Charging Notifications"] = "充电通知",
+        ["Receive notifications reminding you to charge your AirPods when the battery is low and when your AirPods have fully charged."] = "在 AirPods 电量低时收到充电提醒，并在 AirPods 充满电时收到通知。",
         ["Battery"] = "电池",
         ["Name"] = "名称",
         ["Volume"] = "音量",
@@ -107,6 +109,8 @@ public sealed partial class Dashboard
         ["Hearing Health"] = "Hörgesundheit",
         ["Controls & Gestures"] = "Steuerung und Gesten",
         ["Accessibility"] = "Bedienungshilfen",
+        ["Advanced"] = "Erweitert", ["Open"] = "Öffnen", ["Charging Notifications"] = "Lademitteilungen",
+        ["Receive notifications reminding you to charge your AirPods when the battery is low and when your AirPods have fully charged."] = "Erhalte eine Erinnerung, wenn die Batterie deiner AirPods fast leer ist, und eine Mitteilung, wenn die AirPods vollständig geladen sind.",
         ["Battery"] = "Batterie",
         ["Name"] = "Name",
         ["Volume"] = "Lautstärke",
@@ -207,7 +211,7 @@ public sealed partial class Dashboard
     {
         QuitItem.Content = T("Quit");
         foreach (var item in Rail.MenuItems.OfType<NavigationViewItem>())
-            item.Content = T((string)item.Tag);
+            if (item.Tag is string key && !key.StartsWith("Device/", StringComparison.Ordinal)) item.Content = T(key);
         Root.FlowDirection = Data.B("rtl") ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
     }
 }

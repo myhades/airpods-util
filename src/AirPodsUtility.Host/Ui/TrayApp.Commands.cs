@@ -543,6 +543,7 @@ internal sealed partial class TrayApp
     {
         Func<HostSettings, HostSettings>? change = name switch
         {
+            "chargingNotifications" when value.ValueKind is JsonValueKind.True or JsonValueKind.False => s => s with { ChargingNotifications = value.GetBoolean() },
             "reconnectOnPlayback" when value.ValueKind is JsonValueKind.True or JsonValueKind.False &&
                 HostSettings.SupportsSeamless(address) => s => s with { ReconnectOnPlayback = value.GetBoolean() },
             "disableHandsFree" when value.ValueKind is JsonValueKind.True or JsonValueKind.False && value.GetBoolean() is var off => s => s with { DisableHandsFree = off },

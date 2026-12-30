@@ -68,7 +68,7 @@ internal sealed partial class TrayApp : ApplicationContext
     private readonly string?[] _lastSent = new string?[(int)Sent.Count];
     private readonly Lock _hostSettingsLock = new();
     private readonly HashSet<ulong> _hostSettingsDirty = [];
-    private readonly LowBatteryAlert _lowBattery = new();
+    private readonly Dictionary<ulong, (LowBatteryAlert Low, FullChargeAlert Full)> _batteryAlerts = [];
     private readonly ListeningAlert _listening = new();
     private readonly System.Windows.Forms.Timer _listeningTimer = new() { Interval = ListeningAlert.DelayMs };
     private readonly Dictionary<ulong, NearbyOffer> _offerByAddress = [];
@@ -139,6 +139,10 @@ internal sealed partial class TrayApp : ApplicationContext
         mic.StageChanged += OnMicStage;
         mic.StageStopped += address => QueueToast("micModeStopped", address, "M3");
         keepAlive.Failed += OnLowLatencyFailed;
+        nearby.BatteryChanged += (id, cells) => _ui.Post(_ =>
+        {
+            if (!_exiting && !_connections.IsLinkUp(id)) CheckBattery(id, cells);
+        }, null);
         nearby.OffersChanged += () => MarkDirty(Dirty.Offers);
         nearby.NearbyChanged += () => MarkDirty(Dirty.Devices);
         Program.ActivationRequested += () => _ui.Post(static s => ((TrayApp)s!).ShowMain(), this);
@@ -468,11 +472,6 @@ internal sealed partial class TrayApp : ApplicationContext
                 _ = WatchPlaybackAsync(session.Address, _playbackWatch.Token);
             }
             _sessionStatus = SessionStatus.Initializing;
-            // An automatic re-attach of the same pair keeps the low-battery state: no repeated toast.
-            if (session?.State.IsCarryOver != true)
-            {
-                _lowBattery.Reset();
-            }
             dirty |= Dirty.Session | Dirty.Devices | Dirty.Status;
         }
         if ((dirty & Dirty.Offers) != 0)
@@ -520,7 +519,7 @@ internal sealed partial class TrayApp : ApplicationContext
         }
         if (state is not null && (dirty & (Dirty.Battery | Dirty.Session)) != 0)
         {
-            CheckLowBattery(state);
+            CheckBattery(session!.Address, new(state.LeftBattery, state.RightBattery, state.CaseBattery, state.HeadphoneBattery));
             if (_overlay is { Alive: true } && _prefs.Overlay)
             {
                 Utf8JsonWriter w = _writer.Begin("battery");
@@ -893,18 +892,31 @@ internal sealed partial class TrayApp : ApplicationContext
             ShowStatus(pair, "listening", Text("nc." + MessageWriter.Camel(mode)));
     }
 
-    private void CheckLowBattery(DeviceState state)
+    private void CheckBattery(ulong id, PodBatteries cells)
     {
-        if (!_prefs.Overlay || _session == null || _connectingBanner != 0) return;
-        if (_lowBattery.Observe(state.LeftBattery, state.RightBattery, state.HeadphoneBattery, state.CaseBattery)
-            is not { } alert) return;
+        if (!_batteryAlerts.TryGetValue(id, out var alerts))
+            _batteryAlerts[id] = alerts = (new(), new());
+        var low = alerts.Low.Observe(cells.Left, cells.Right, cells.Headphone, cells.Case);
+        bool full = alerts.Full.Observe(cells.Left, cells.Right, cells.Headphone);
+        if (!_prefs.Overlay || !_settings.Get(id).ChargingNotifications || _connectingBanner != 0) return;
+        var pair = _session?.Address == id ? _session : null;
+        if (full)
+        {
+            string charged = _locale.Code switch
+            {
+                "zh-CN" => "已充满电", "de-DE" => "Vollständig geladen", _ => "Fully Charged"
+            };
+            ShowStatus(pair, "charged", charged, 100, target: id);
+            return;
+        }
+        if (low is not { } alert) return;
         string detail = _locale.Code switch
         {
             "zh-CN" => alert.Case ? "充电盒电量不足" : "电池电量不足",
             "de-DE" => alert.Case ? "Case-Batterie fast leer" : "Batterie fast leer",
             _ => alert.Case ? "Case Low Battery" : "Low Battery"
         };
-        ShowStatus(_session, "lowBattery", detail, alert.Percent);
+        ShowStatus(pair, "lowBattery", detail, alert.Percent, target: id);
     }
 
     // ---- Exit (tray menu) ----

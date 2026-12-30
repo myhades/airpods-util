@@ -181,7 +181,7 @@ internal sealed partial class TrayApp
         if (_exiting || (!preview && (!_prefs.Overlay || (pair == null && target == null)))) return;
         EnsureOverlay();
         if (_overlay == null) return;
-        if (_connectingBanner != 0 && (preview || kind is "listening" or "lowBattery")) return;
+        if (_connectingBanner != 0 && (preview || kind is "listening" or "lowBattery" or "charged")) return;
         _connectingBanner = kind == "connecting" ? target ?? 0 : 0;
         _takeBackPair = kind == "moved" ? pair?.Address ?? 0 : 0;
         _takeBackUntil = Environment.TickCount64 + 9100;

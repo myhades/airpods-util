@@ -18,6 +18,7 @@ public sealed record HostSettings
     public static readonly HostSettings Default = new();
 
     public bool DisableHandsFree { get; init; } = true;
+    public bool ChargingNotifications { get; init; } = true;
     public bool ReconnectOnPlayback { get; init; }
 
     internal static bool SupportsSeamless(ulong address)

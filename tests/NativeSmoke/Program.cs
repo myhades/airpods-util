@@ -207,6 +207,16 @@ static void TestOverlayAlerts()
         throw new Exception("AirPods Max mode notification failed");
 
     static Battery Bud(byte pct) => new(pct, BatteryStatus.Discharging);
+    var full = new FullChargeAlert();
+    static Battery Charging(byte n) => new(n, BatteryStatus.Charging);
+    if (full.Observe(Bud(100), Bud(100), default) ||
+        full.Observe(Charging(98), Charging(90), default) ||
+        full.Observe(Charging(100), default, default) ||
+        !full.Observe(Charging(100), Bud(100), default) ||
+        full.Observe(Bud(100), Bud(100), default) ||
+        full.Observe(default, default, Charging(99)) ||
+        !full.Observe(default, default, Bud(100)))
+        throw new InvalidOperationException("Charging completion transition");
     var low = new LowBatteryAlert();
     foreach (var (percent, alert) in new (byte, bool)[]
         { (22, false), (20, true), (20, false), (15, false), (10, true), (7, false), (5, true), (1, false) })
@@ -298,8 +308,8 @@ try
     if (!store.Ui.HideTray || !store.Ui.Overlay || store.Ui.OverlayPosition != "topRight" || store.LoadFailed)
         throw new InvalidOperationException($"Settings read failed {store.Ui}");
     const ulong address = 0x1234567890AB;
-    if (store.Get(address).ReconnectOnPlayback) throw new InvalidOperationException("New devices should not opt in");
-    store.Set(address, HostSettings.Default with { MicMode = MicMode.WideSpectrum, LowLatency = true, ReconnectOnPlayback = true });
+    if (!store.Get(address).ChargingNotifications || store.Get(address).ReconnectOnPlayback) throw new InvalidOperationException("New devices should not opt in");
+    store.Set(address, HostSettings.Default with { MicMode = MicMode.WideSpectrum, LowLatency = true, ChargingNotifications = false, ReconnectOnPlayback = true });
     store.SetEarDetection(address, false);
     store.SetMicSide(address, MicSide.Left);
     store.SetStemModes(address, StemModes.Transparency | StemModes.NoiseCancellation);
@@ -307,7 +317,7 @@ try
     {
         store.SetUi(store.Ui with { HideTray = false, OverlayDisabled = true, OverlayPosition = position });
         var loaded = OpenStore();
-        if (!loaded.Get(address).ReconnectOnPlayback || loaded.Get(address + 1).ReconnectOnPlayback ||
+        if (loaded.Get(address).ChargingNotifications || !loaded.Get(address + 1).ChargingNotifications || !loaded.Get(address).ReconnectOnPlayback || loaded.Get(address + 1).ReconnectOnPlayback ||
             loaded.Ui != store.Ui || !loaded.Get(address).LowLatency || loaded.Get(address).MicMode != MicMode.WideSpectrum ||
             loaded.GetEarDetection(address) || loaded.GetMicSide(address) != MicSide.Left ||
             loaded.GetStemModes(address) != (StemModes.Transparency | StemModes.NoiseCancellation) ||
@@ -361,7 +371,7 @@ for (int i = 0; i < 2; i++)
         view.Post(writer.End());
         view.Post("""{"type":"preview","page":"Devices","testDevice":true}""");
         if ((await messages.Reader.ReadAsync(timeout.Token)).Type != "device") throw new InvalidOperationException("Device navigation");
-        foreach (var section in new[] { "", "Audio & Routing", "Equalizer", "Controls & Gestures", "Accessibility", "Battery", "Windows" })
+        foreach (var section in new[] { "", "Audio & Routing", "Equalizer", "Controls & Gestures", "Accessibility", "Battery", "Advanced" })
             view.Post(JsonSerializer.Serialize(new { type = "preview", section }));
         view.Post("""{"type":"preview","page":"Hotkeys"}""");
         view.Post("""{"type":"preview","page":"Devices"}""");

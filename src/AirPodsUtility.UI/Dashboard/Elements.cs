@@ -107,8 +107,23 @@ internal static class Elements
             IsOn = value, MinWidth = 0, Width = 40, Height = 32, MinHeight = 32,
             OnContent = null, OffContent = null, Padding = new(0), VerticalAlignment = VerticalAlignment.Center
         };
-        toggle.Toggled += (_, _) => change(toggle.IsOn);
+        toggle.Tag = change;
+        toggle.Toggled += SwitchChanged;
         return toggle;
+    }
+
+    private static void SwitchChanged(object sender, RoutedEventArgs args)
+    {
+        if (sender is ToggleSwitch { Tag: Action<bool> change } toggle) change(toggle.IsOn);
+    }
+
+    internal static void SyncSwitch(ToggleSwitch target, ToggleSwitch source)
+    {
+        target.Toggled -= SwitchChanged;
+        target.Tag = source.Tag;
+        target.IsEnabled = source.IsEnabled;
+        if (target.IsOn != source.IsOn) target.IsOn = source.IsOn;
+        target.Toggled += SwitchChanged;
     }
 
     internal static Slider Percent(int value, Action<int> change, int min = 0, int max = 100)
