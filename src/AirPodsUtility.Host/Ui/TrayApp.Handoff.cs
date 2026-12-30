@@ -38,7 +38,8 @@ internal sealed partial class TrayApp
 
     private void ShowDeparture(AapSession? pair)
     {
-        if (pair is null) return;
+        if (pair is null || (_connectingBanner == pair.Address &&
+            (_connecting.Contains(pair.Address) || Returning(pair.Address)))) return;
         if (pair.ReplacedBy != 0 && Environment.TickCount64 - _manualDisconnectAt > 3000)
             ShowMoved(pair, pair.ReplacedBy);
         else ShowStatus(pair, "disconnected", DisconnectedText);

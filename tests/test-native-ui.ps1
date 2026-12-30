@@ -244,6 +244,16 @@ foreach ($mode in @("main","notification","playback")) {
                 Assert-Reply "glass"
             }
             "playback" {
+                Send-Frame @{type="status";kind="connecting";id="pending";detail="Connecting…";name="AirPods";play=$true}
+                Start-Sleep -Milliseconds 6500
+                Send-Frame @{type="endConnecting";id="unrelated"}
+                Start-Sleep -Milliseconds 2200
+                Send-Frame @{type="testInk"}
+                if ((Assert-Reply "ink").detail -ne "Connecting…") { throw "Early Connecting dismissal" }
+                Send-Frame @{type="endConnecting";id="pending"}
+                $done = Assert-Reply "motionComplete"
+                if ($done.elapsed -lt 8700 -or $done.exit -lt 2) { throw "Invalid Connecting exit: $done" }
+                Write-Output "Verified pending connection lifetime and matching dismissal"
                 Send-Frame @{type="status";kind="connected";detail="Connected";name="AirPods";battery=$battery;theme="light";play=$true}
                 $motion = Assert-Reply "motionComplete"
                 if ($motion.elapsed -lt 8870 -or $motion.elapsed -gt 9400 -or $motion.entry -lt 2 -or $motion.exit -lt 2) {

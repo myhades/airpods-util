@@ -421,7 +421,7 @@ internal sealed partial class TrayApp : ApplicationContext
                             cycle.Address == address;
                         await RestoreOutputAsync(address);
                         if (ct.IsCancellationRequested || _exiting) return;
-                        if (!handled && !PassiveJoin(address))
+                        if (!handled)
                             ShowStatus(_session, "connected", Text("status.connected"));
                     }
                     else ShowDeparture(_session);
@@ -498,6 +498,7 @@ internal sealed partial class TrayApp : ApplicationContext
         DeviceState? state = session?.State;
         UpdateStandby(session);
         TrackModes(session);
+        SyncConnecting();
         if (state is not null && (dirty & Dirty.Status) != 0)
         {
             if (state.Status != _sessionStatus)
@@ -894,7 +895,7 @@ internal sealed partial class TrayApp : ApplicationContext
 
     private void CheckLowBattery(DeviceState state)
     {
-        if (!_prefs.Overlay || _session == null) return;
+        if (!_prefs.Overlay || _session == null || _connectingBanner != 0) return;
         if (_lowBattery.Observe(state.LeftBattery, state.RightBattery, state.HeadphoneBattery, state.CaseBattery)
             is not { } alert) return;
         string detail = _locale.Code switch

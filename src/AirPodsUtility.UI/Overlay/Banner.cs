@@ -37,8 +37,11 @@ internal sealed class Banner : Window
     // A listening-mode change starts to dismiss at four seconds. Keep the
     // longer connection and battery notifications on their original schedule.
     private int _dwell;
-    private double ExitStart => _clickedAt ?? _dwell;
-    private double Lifetime => _animate ? ExitStart + StatusHud.FadeOutMs : Math.Min(ExitStart, 8100);
+    // A connection has its own deadline in the client. A static pending
+    // banner needs neither a render loop nor a second dismissal timer.
+    private bool Pending => _last?.S("kind") == "connecting" && _clickedAt == null;
+    private double ExitStart => _clickedAt ?? (Pending ? double.PositiveInfinity : _dwell);
+    private double Lifetime => Pending ? double.PositiveInfinity : _animate ? ExitStart + StatusHud.FadeOutMs : Math.Min(ExitStart, 8100);
     // Wake ahead of the exit so timer granularity cannot skip its first frames.
     private double ExitWake => ExitStart - 32;
 
@@ -78,10 +81,16 @@ internal sealed class Banner : Window
     private void DismissArrow()
     {
         if (_closed || _dismissed || !_ready || _last?.S("kind") != "moved" || _shown.Accessory != "return") return;
+        Send(new { type = "takeBack", id = _last.S("id") });
+        DismissStatus();
+    }
+
+    private void DismissStatus()
+    {
+        if (!_ready) { Finish(); return; }
         _dismissed = true;
         _glass.Actionable = false;
         ++_revision;
-        Send(new { type = "takeBack", id = _last.S("id") });
         if (!_animate) { Finish(); return; }
         if (_motion.Elapsed.TotalMilliseconds < ExitStart)
         {
@@ -132,6 +141,7 @@ internal sealed class Banner : Window
         SetRendering(active);
         double until = !_animate || exiting ? Lifetime : ExitWake;
         _deadline.Stop();
+        if (Pending) return;
         _deadline.Interval = TimeSpan.FromMilliseconds(Math.Max(1, until - ms));
         _deadline.Start();
     }
@@ -278,6 +288,13 @@ internal sealed class Banner : Window
     internal async void Receive(JsonObject message)
     {
         string type = message.S("type");
+        if (type == "endConnecting")
+        {
+            if (_afterExit?.S("kind") == "connecting" && _afterExit.S("id") == message.S("id"))
+                _afterExit = null;
+            if (!_dismissed && Pending && _last?.S("id") == message.S("id")) DismissStatus();
+            return;
+        }
         if (Capture && type == "testGlass")
         {
             foreach (string kind in new[] { "connected", "listening", "lowBattery", "connecting", "disconnected" })
@@ -413,7 +430,7 @@ internal sealed class Banner : Window
                 _holdOnly = _ready && !continueEntry && _opacity >= .9999 && _scale >= .9999;
                 if (!continueEntry)
                     _resume = _ready && !_holdOnly ? (_scale, _dy, _opacity, _glass.Focus) : null;
-                _dwell = _last.S("kind") switch { "listening" => 4000, "connecting" => 6000, _ => 8533 };
+                _dwell = _last.S("kind") == "listening" ? 4000 : 8533;
                 _motion.Restart();
             }
             double time = _motion.Elapsed.TotalMilliseconds;

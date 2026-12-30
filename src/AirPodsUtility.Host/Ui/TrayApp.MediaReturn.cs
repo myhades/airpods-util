@@ -82,7 +82,7 @@ internal sealed partial class TrayApp
             bool Current() => cycle.Current(token) && !_exiting && output == Standby &&
                 _settings.Get(address).ReconnectOnPlayback && !_cancelled.Contains(address);
             if (!Current()) return;
-            ShowStatus(null, "connecting", Text("status.connecting"), target: address);
+            SyncConnecting();
             Task? connecting = existing;
             var result = cycle.Result;
             while (Current() && !result.IsCompleted)
@@ -147,6 +147,7 @@ internal sealed partial class TrayApp
         finally
         {
             cycle?.Arm(token);
+            SyncConnecting();
             if (player != 0) Native.apu_finish_return(player, 0);
         }
     }

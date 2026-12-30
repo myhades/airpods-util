@@ -134,11 +134,55 @@ internal sealed partial class TrayApp
             _overlay = Launch("--notification", OnNotification);
     }
 
+    // One banner, owned by the same state as the device list. Active can
+    // still be waiting for audio after the Windows endpoint has appeared.
+    private ulong _connectingBanner;
+
+    private void SyncConnecting()
+    {
+        if (_exiting || !_prefs.Overlay) return;
+        ulong next = 0;
+        if (_cycle is { State: MediaReturnCycle.Phase.Returning or MediaReturnCycle.Phase.Pausing } active)
+        {
+            if (active.Result.IsCompletedSuccessfully && active.Result.Result) return;
+            next = active.Address;
+        }
+        else
+        {
+            foreach (ulong address in _connecting)
+            {
+                if (address == _connectedAddress || _cancelled.Contains(address)) continue;
+                next = address;
+                if (next == _connectingBanner) break;
+            }
+            if (next == 0)
+                foreach (var device in _devices)
+                {
+                    if (device.Address == _connectedAddress || _cancelled.Contains(device.Address) ||
+                        Conn(device, out _) != "connecting") continue;
+                    next = device.Address;
+                    if (next == _connectingBanner) break;
+                }
+        }
+        if (next == _connectingBanner) return;
+        if (next != 0)
+            ShowStatus(null, "connecting", Text("status.connecting"), target: next);
+        else
+        {
+            var w = _writer.Begin("endConnecting");
+            w.WriteString("id", Mac.Format(_connectingBanner));
+            _connectingBanner = 0;
+            _overlay?.Post(_writer.End());
+        }
+    }
+
     private void ShowStatus(AapSession? pair, string kind, string detail, int? percent = null, bool preview = false, ulong? target = null)
     {
         if (_exiting || (!preview && (!_prefs.Overlay || (pair == null && target == null)))) return;
         EnsureOverlay();
         if (_overlay == null) return;
+        if (_connectingBanner != 0 && (preview || kind is "listening" or "lowBattery")) return;
+        _connectingBanner = kind == "connecting" ? target ?? 0 : 0;
         _takeBackPair = kind == "moved" ? pair?.Address ?? 0 : 0;
         _takeBackUntil = Environment.TickCount64 + 9100;
         Utf8JsonWriter w = _writer.Begin("status");
@@ -169,6 +213,7 @@ internal sealed partial class TrayApp
     private void DestroyOverlay()
     {
         _listeningTimer.Stop();
+        _connectingBanner = 0;
         _overlay?.Close();
         _overlay = null;
     }

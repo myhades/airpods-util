@@ -136,7 +136,7 @@ internal sealed partial class TrayApp
                 break;
             case "setOverlay" when m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
                 SavePrefs(_prefs with { OverlayDisabled = !m.Value.GetBoolean() });
-                if (_prefs.Overlay) EnsureOverlay();
+                if (_prefs.Overlay) { EnsureOverlay(); SyncConnecting(); }
                 else DestroyOverlay();
                 break;
             case "setOverlayPosition" when m.Value.ValueKind == JsonValueKind.String &&
@@ -211,6 +211,7 @@ internal sealed partial class TrayApp
             return null;
         }
         _cancelled.Remove(address);
+        SyncConnecting();
         SendDevices();
         LogConn();
         string? failure = null;
@@ -259,6 +260,7 @@ internal sealed partial class TrayApp
             _connecting.Remove(address);
             UpdateStandby(_connections.ShownSession);
             cancelled = _cancelled.Remove(address);
+            SyncConnecting();
             _connections.Playback.Notify();
             SendDevices();
         }
