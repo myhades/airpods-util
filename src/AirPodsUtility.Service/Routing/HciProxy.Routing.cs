@@ -9,6 +9,7 @@ internal sealed partial class HciProxy
         public readonly ulong Peer = peer;
         public bool Call;
         public bool Announced;
+        public bool TakeoverPending;
     }
 
     private int _playbackQuery;
@@ -43,6 +44,7 @@ internal sealed partial class HciProxy
     {
         if (link.Aap is not { IsOpen: true } ch) return;
         bool changed = route.Announced != playing;
+        route.TakeoverPending = false;
         route.Announced = playing;
         // Change ownership only on an actual local stream transition, never on a new idle connection.
         byte[]? ownership = changed ? [4, 0, 4, 0, 9, 0, 6, playing ? (byte)1 : (byte)0, 0, 0, 0] : null;
@@ -56,7 +58,10 @@ internal sealed partial class HciProxy
         if (a.Gate != null) Log.Info("route", "Ended without taking audio");
         a.Gate = null;
         a.Starting = false;
-        if (link.Routing is { Announced: true } route) AnnounceLocked(link, route, false);
+        // Even if SUSPEND beat the START acknowledgement, the other host has
+        // already seen our takeover. Clear its playback score without claiming ownership.
+        if (link.Routing is { } route && (route.Announced || route.TakeoverPending))
+            AnnounceLocked(link, route, false);
     }
 
     private void ObserveRemoteStreamLocked(Link link, ReadOnlySpan<byte> data)
@@ -72,7 +77,7 @@ internal sealed partial class HciProxy
     // decision releases START to the buds. Never block the radio or poll when no stream is pending.
     private bool GateStartLocked(Link link, AvdtpState a, byte label)
     {
-        if (link.Routing is not { } route || link.Aap is not { IsOpen: true } ch ||
+        if (link.Routing == null || link.Aap is not { IsOpen: true } ch ||
             link.Decline?.Gateway is not { Connected: true } || a.Seid == 0 || a.MediaRemote == 0 ||
             link.CallAudio || link.MicStreaming || link.MicReported || link.Voice != null ||
             a.Streaming || a.OwnLabel >= 0) return false;
@@ -82,12 +87,12 @@ internal sealed partial class HciProxy
             a.PreviousIntent = null;
             a.Gate = new PlaybackGate();
             Log.Info("route", "Windows START pending playback classification");
-            _ = CheckPlaybackAsync(link, ch, a, route, a.Gate);
+            _ = CheckPlaybackAsync(link, ch, a, a.Gate);
         }
         return true;
     }
 
-    private async Task CheckPlaybackAsync(Link link, AapChannel ch, AvdtpState a, RoutingState route, PlaybackGate gate)
+    private async Task CheckPlaybackAsync(Link link, AapChannel ch, AvdtpState a, PlaybackGate gate)
     {
         int delay = 0;
         while (true)
@@ -97,7 +102,10 @@ internal sealed partial class HciProxy
             {
                 if (link.Avdtp != a || a.Gate != gate || !_links.TryGetValue(link.Handle, out var current) || current != link)
                     return;
-                if (link.Routing != route || link.Aap != ch || !ch.IsOpen || link.A2dpHeld)
+                // A TiPi host swap can leave a transient three-entry table. Keep
+                // classifying the same Windows stream across the swap. A host change
+                // alone must never release a notification as audible playback.
+                if (link.Aap != ch || !ch.IsOpen || link.A2dpHeld)
                 {
                     ReleaseStartLocked(link, a, null);
                     return;
@@ -153,6 +161,7 @@ internal sealed partial class HciProxy
         if (route != null && link.Aap is { IsOpen: true })
         {
             takeover = SmartRouting.TakeOver(route.Peer);
+            route.TakeoverPending = true;
             Log.Info("route", "Queuing ownership notification and START together");
         }
         a.Starting = true;

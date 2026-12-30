@@ -86,7 +86,8 @@ internal static class SmartRouting
 
 internal enum PlaybackIntent : byte { Idle, SystemSound, Application, Media, Fullscreen, Unavailable }
 
-// Tolerate a silent meter sample between sounds in a game, but never let time alone promote a notification.
+// A desktop alert can stay audible for more than 1.2 s. Require a continuous
+// run for unclassified audio only. Never accumulate separate bursts.
 internal sealed class PlaybackGate
 {
     private long _first = -1, _last = -1;
@@ -94,10 +95,13 @@ internal sealed class PlaybackGate
     internal bool Accept(PlaybackIntent intent, long now)
     {
         if (intent is PlaybackIntent.Media or PlaybackIntent.Fullscreen or PlaybackIntent.Unavailable) return true;
-        if (intent == PlaybackIntent.SystemSound) _first = -1;
-        if (intent != PlaybackIntent.Application) return false;
+        if (intent != PlaybackIntent.Application)
+        {
+            _first = -1;
+            return false;
+        }
         if (_first < 0 || now - _last > 650) _first = now;
         _last = now;
-        return now - _first >= 1200;
+        return now - _first >= 2000;
     }
 }

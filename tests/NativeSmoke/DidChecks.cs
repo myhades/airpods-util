@@ -52,8 +52,13 @@ internal static class DidChecks
             if (gate.Accept(PlaybackIntent.SystemSound, i * 500)) throw new InvalidOperationException("System alert");
         if (gate.Accept(PlaybackIntent.Application, 5000) || gate.Accept(PlaybackIntent.Idle, 6300) ||
             gate.Accept(PlaybackIntent.Application, 6600) || gate.Accept(PlaybackIntent.Application, 7200) ||
-            !gate.Accept(PlaybackIntent.Application, 7800) || !new PlaybackGate().Accept(PlaybackIntent.Media, 1) ||
+            gate.Accept(PlaybackIntent.Application, 7800) || gate.Accept(PlaybackIntent.Application, 8200) ||
+            !gate.Accept(PlaybackIntent.Application, 8600) || !new PlaybackGate().Accept(PlaybackIntent.Media, 1) ||
             !new PlaybackGate().Accept(PlaybackIntent.Fullscreen, 1)) throw new InvalidOperationException("Playback timing");
+        var bursts = new PlaybackGate();
+        for (int i = 0; i < 30; i++)
+            if (bursts.Accept(i % 6 == 5 ? PlaybackIntent.Idle : PlaybackIntent.Application, i * 250))
+                throw new InvalidOperationException("Separate alert bursts");
         Console.WriteLine("Passed Smart Routing host validation, wire format, alerts, media and games");
     }
 

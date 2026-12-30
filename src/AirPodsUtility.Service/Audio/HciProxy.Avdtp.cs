@@ -294,7 +294,11 @@ internal sealed partial class HciProxy
             }
             Log.Warn("a2dp", $"{link.Address:X12}: no answer to our AVDTP {(signal == AvdtpSuspend ? "SUSPEND" : "START")}");
             a.OwnLabel = -1;
-            if (a.Starting) a.Streaming = a.WindowsStreaming;
+            if (a.Starting)
+            {
+                a.Streaming = a.WindowsStreaming;
+                EndRouteLocked(link, a);
+            }
             a.Starting = false;
             if (signal == AvdtpSuspend)
             {
