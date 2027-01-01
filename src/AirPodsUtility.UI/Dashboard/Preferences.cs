@@ -103,6 +103,17 @@ public sealed partial class Dashboard
                 Data[key] = value;
                 Send(new { type, value });
             }));
+        var interval = Choice(["off", "daily", "weekly", "monthly"],
+            Data.S("updateInterval") is "daily" or "monthly" or "off" ? Data.S("updateInterval") : "weekly", code =>
+            {
+                Data["updateInterval"] = code;
+                Send(new { type = "updateInterval", code });
+            }, key => UpdateText(key), 134);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(interval, UpdateText("title"));
+        var check = ActionButton(UpdateText("now"), () => Send(new { type = "checkUpdates" }));
+        _checkButton = check;
+        check.IsEnabled = !_checkingUpdates;
+        Setting(UpdateText("title"), Stack(true, 8, interval, check));
         var folder = ActionButton(Icon("\uE8B7", 18), () => Send(new { type = "openLogs" }));
         folder.Width = 44;
         ToolTipService.SetToolTip(folder, T("Open log folder"));

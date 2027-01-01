@@ -56,6 +56,20 @@ internal sealed partial class TrayApp
             case "ready":
                 pane.Ready = true;
                 SendMainInit();
+                SendUpdateStatus();
+                break;
+            case "updateInterval" when m.Code is "off" or "daily" or "weekly" or "monthly":
+                SavePrefs(_prefs with { UpdateInterval = m.Code });
+                CheckIfDue();
+                break;
+            case "checkUpdates":
+                CheckUpdates(true);
+                break;
+            case "installUpdate":
+                InstallUpdate(m.Code);
+                break;
+            case "cancelUpdate":
+                _download?.Cancel();
                 break;
             case "forget" when id != 0 && Find(id) != null:
                 ForgetAsync(id);

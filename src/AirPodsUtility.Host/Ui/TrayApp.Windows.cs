@@ -44,6 +44,7 @@ internal sealed partial class TrayApp
     {
         _hotkeys.Pause(false);
         _main?.Close();
+        _download?.Cancel();
         _main = null;
         _deviceHome = 0;
         if (!_prefs.Overlay) DestroyOverlay(); // Release the preview-only worker.
@@ -71,6 +72,7 @@ internal sealed partial class TrayApp
         w.WriteBoolean("startup", StartupRegistration.IsEnabled());
         w.WriteBoolean("hideTray", _prefs.HideTray);
         w.WriteBoolean("overlay", _prefs.Overlay);
+        w.WriteString("updateInterval", _prefs.UpdateInterval);
         w.WriteString("logLevel", _prefs.LogLevel);
         w.WriteBoolean("extraConnections", _prefs.ExtraConnections);
         w.WriteString("overlayPosition", _prefs.OverlayPosition);

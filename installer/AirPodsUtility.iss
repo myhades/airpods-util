@@ -65,6 +65,8 @@ Name: "{autodesktop}\AirPods Utility"; Filename: "{app}\airpods-util.exe"; IconF
 Filename: "{app}\airpods-util.exe"; Parameters: "--register-startup"; Tasks: startup; Check: IsFirstInstall; Flags: runasoriginaluser waituntilterminated
 Filename: "{app}\airpods-util.exe"; Description: "{cm:LaunchProgram,AirPods Utility}"; Flags: postinstall skipifsilent runasoriginaluser nowait
 
+Filename: "{app}\airpods-util.exe"; Parameters: "--startup"; Check: IsAppUpdate; Flags: runasoriginaluser nowait
+
 [Code]
 const
   DotNetUrl = 'https://aka.ms/dotnet/10.0/windowsdesktop-runtime-win-x64.exe';
@@ -241,6 +243,12 @@ begin
   end;
   if (Result = '') and not UsbipInstalled then
     Result := InstallUsbip;
+end;
+
+function IsAppUpdate: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:UPDATE|0}') = '1') and
+    not UsbipJustInstalled and not ServiceWaitsForRestart;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

@@ -172,6 +172,9 @@ internal sealed partial class TrayApp : ApplicationContext
             ShowMain();
         }
         _service.Start();
+        _updateTimer.Tick += (_, _) => CheckIfDue();
+        _updateTimer.Start();
+        _ui.Post(_ => { AppRelease.CleanUp(); CheckIfDue(); }, null);
         if (_prefs.Overlay) EnsureOverlay();
     }
 
@@ -769,6 +772,7 @@ internal sealed partial class TrayApp : ApplicationContext
         _ducker.Dispose();
         _nearby.Dispose();
         _service.Dispose();
+        _updateTimer.Dispose();
         _listeningTimer.Dispose();
         _serviceDownTimer.Dispose();
         _tray.Visible = false;

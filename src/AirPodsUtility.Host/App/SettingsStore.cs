@@ -87,6 +87,8 @@ public sealed record UiPrefs
     public double WindowHeight { get; init; } = 640;
     [JsonPropertyName("headless")] // Preserve the installed tray preference.
     public bool HideTray { get; init; }
+    public string UpdateInterval { get; init; } = "weekly";
+    public DateTimeOffset LastUpdateCheck { get; init; }
     public string LogLevel { get; init; } = "info";
     public bool ExtraConnectionsDisabled { get; init; }
     [JsonIgnore] public bool ExtraConnections => !ExtraConnectionsDisabled;

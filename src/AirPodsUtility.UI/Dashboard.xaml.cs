@@ -201,6 +201,14 @@ public sealed partial class Dashboard : Window
     internal void Receive(JsonObject message)
     {
         string type = message.S("type");
+        if (type is "checkingUpdates" or "updateStatus")
+        {
+            _checkingUpdates = type == "checkingUpdates";
+            if (_checkButton != null) _checkButton.IsEnabled = !_checkingUpdates;
+            if (!_checkingUpdates) ShowUpdate(message);
+            return;
+        }
+        if (type == "updateProgress") { if (_updateProgress != null) _updateProgress.Value = message.N("value"); return; }
         if (type is "activate" or "toggle")
         {
             if (!_initialized || Capture) return;
