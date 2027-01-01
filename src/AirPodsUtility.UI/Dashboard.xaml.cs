@@ -13,23 +13,27 @@ public sealed partial class Dashboard : Window
     private JsonObject Data => _model.Data;
     private readonly HashSet<string> _expanded = [];
     private bool _initialized, _scheduled, _active;
-    private string _page = "Devices";
+    private string _page = "Welcome";
     private readonly record struct Location(string Page, string Id = "", string Section = "")
     {
         internal string Key => Page == "Device" ? "Device/" + Id : Page;
         internal static Location FromKey(string key) => key.StartsWith("Device/", StringComparison.Ordinal)
             ? new("Device", key[7..]) : new(key);
     }
-    private Location _location = new("Devices");
+    private Location _location = new("Welcome");
     private readonly Stack<(Location Location, double Offset)> _history = new();
     private bool _navigating;
-    private readonly DispatcherTimer _noticeTimer = new() { Interval = TimeSpan.FromSeconds(6) };
+    private readonly DispatcherTimer _noticeTimer = new();
+    private string? _noticeId;
 
     public Dashboard()
     {
         InitializeComponent();
         Title = "AirPods Utility";
-        AppWindow.SetIcon(System.IO.Path.Combine(AppContext.BaseDirectory, "AirPodsUtility.ico"));
+        var icon = System.IO.Path.Combine(AppContext.BaseDirectory, "AirPodsUtility.ico");
+        AppWindow.SetIcon(icon);
+        if (!Capture)
+            Root.RequestedTheme = Theme(Environment.GetCommandLineArgs().ElementAtOrDefault(2) ?? "system");
         ExtendsContentIntoTitleBar = true;
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
         SetTitleBar(TitleStrip);
@@ -40,28 +44,46 @@ public sealed partial class Dashboard : Window
         int w = Math.Min((int)(854 * scale), area.Width - 36);
         int h = Math.Min((int)(612 * scale), area.Height - 36);
         AppWindow.MoveAndResize(new(area.X + (area.Width - w) / 2, area.Y + (area.Height - h) / 2, w, h));
-        AppWindow.Changed += (_, e) =>
+        // Let the window manager constrain the drag before any resize is painted.
+        void SetMinimumWidth()
         {
-            if (e.DidSizeChange && AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Restored }
-                && AppWindow.Size.Width < 680 * Scale(this) && area.Width > 680 * scale)
-                AppWindow.Resize(new((int)Math.Ceiling(680 * Scale(this)), AppWindow.Size.Height));
+            if (AppWindow.Presenter is not OverlappedPresenter presenter) return;
+            int available = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea.Width;
+            presenter.PreferredMinimumWidth = Math.Min(available, (int)Math.Ceiling(680 * Scale(this)));
+        }
+        SetMinimumWidth();
+        Root.Loaded += (_, _) =>
+        {
+            double dpi = Root.XamlRoot.RasterizationScale;
+            Root.XamlRoot.Changed += (root, _) =>
+            {
+                if (dpi == root.RasterizationScale) return;
+                dpi = root.RasterizationScale;
+                SetMinimumWidth();
+            };
         };
+        AppWindow.Changed += (_, e) => { if (e.DidPresenterChange) SetMinimumWidth(); };
         Activated += (_, e) =>
         {
             _active = e.WindowActivationState != WindowActivationState.Deactivated;
+            ReportDeviceHome();
             if (!_active && _recording != null) { EndRecording(); Render(); }
         };
-        Rail.IsPaneOpen = w / scale >= 790;
-        Rail.Width = Rail.IsPaneOpen ? Rail.OpenPaneLength : Rail.CompactPaneLength;
-        Rail.RegisterPropertyChangedCallback(NavigationView.IsPaneOpenProperty, (_, _) => ResizePane());
-        Rail.SelectedItem = Rail.MenuItems[0];
         _volumeTimer.Tick += (_, _) => { if (_active) ReadVolume(); };
         Closed += (_, _) => { _volumeTimer.Stop(); _expanded.Clear(); };
-        Rail.ItemInvoked += async (_, e) =>
+        Root.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler(RecordKey), true);
+        PathBar.ItemClicked += (_, args) => ReturnToAncestor(args.Index);
+        RailHost.SizeChanged += (_, e) => RailClip.Rect = new(0, 0, e.NewSize.Width, e.NewSize.Height);
+        Rail.IsPaneOpen = w / scale >= 790;
+        RailHost.Width = Rail.IsPaneOpen ? Rail.OpenPaneLength : Rail.CompactPaneLength;
+        Rail.RegisterPropertyChangedCallback(NavigationView.IsPaneOpenProperty, (_, _) => ResizePane());
+        Scroll.Content = Body;
+        Viewport.SizeChanged += (_, e) => ViewportClip.Rect = new(0, 0, e.NewSize.Width, e.NewSize.Height);
+        _enter.Completed += (_, _) => Outgoing.Children.Clear();
+        Rail.ItemInvoked += (_, e) =>
         {
-            if (e.InvokedItemContainer == QuitItem) await ConfirmQuitAsync();
-            else if (e.InvokedItemContainer is NavigationViewItem { Tag: string key } && _location.Section != "" && key == _location.Key)
-                Navigate(_location with { Section = "" });
+            if (e.InvokedItemContainer is NavigationViewItem { Tag: string key } && _location.Section != "" && key == _location.Key)
+                ReturnToAncestor(0);
         };
         Rail.SelectionChanged += (_, e) =>
         {
@@ -70,7 +92,6 @@ public sealed partial class Dashboard : Window
         };
         Notice.Closed += (_, _) => DismissNotice();
         _noticeTimer.Tick += (_, _) => DismissNotice();
-        Root.AddHandler(UIElement.PreviewKeyDownEvent, new KeyEventHandler(RecordKey), true);
     }
 
     private ContentDialog? _dialog;
@@ -82,8 +103,8 @@ public sealed partial class Dashboard : Window
         var dialog = new ContentDialog
         {
             XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme,
-            Title = T("Quit AirPods Utility?"),
-            Content = T("The app and its background process will close. Hotkeys, pop-ups and microphone processing will stop. Your startup setting will stay the same."),
+            Title = T("Quit the app?"),
+            Content = T("Hotkeys, status overlays, and microphone processing will stop until you reopen the app."),
             PrimaryButtonText = T("Quit"), CloseButtonText = T("Cancel"),
             DefaultButton = ContentDialogButton.Close
         };
@@ -101,8 +122,11 @@ public sealed partial class Dashboard : Window
     private readonly Windows.UI.ViewManagement.UISettings _uiSettings = new();
     private readonly Storyboard _resize = new(), _enter = new();
 
-    private int PageIndex(string page) => Rail.MenuItems
-        .OfType<NavigationViewItem>().TakeWhile(item => (string)item.Tag != page).Count();
+    private IEnumerable<NavigationViewItem> NavigationItems => Rail.MenuItems.OfType<NavigationViewItem>()
+        .Concat(Rail.FooterMenuItems.OfType<NavigationViewItem>());
+    private NavigationViewItem ItemFor(string key) => NavigationItems.First(i => (string)i.Tag == key);
+    private static StackPanel NewBody() => new() { Spacing = 8, Padding = new(0,0,24,24) };
+    private StackPanel Body { get; set; } = NewBody();
 
     private static void Animate(Storyboard storyboard, DependencyObject target, string property,
         double from, double to, int milliseconds)
@@ -118,25 +142,59 @@ public sealed partial class Dashboard : Window
         storyboard.Children.Add(animation);
     }
 
+    private string _reportedHome = "";
+    private void ReportDeviceHome()
+    {
+        if (Capture) return;
+        string id = _active && _location is { Page: "Device", Section: "" } ? _location.Id : "";
+        if (_reportedHome == id) return;
+        _reportedHome = id;
+        Send(new { type = "deviceHome", id });
+    }
+
     private void ResizePane()
     {
-        double from = Rail.ActualWidth;
+        double from = RailHost.ActualWidth;
         _resize.Stop();
         _resize.Children.Clear();
-        Rail.Width = Rail.IsPaneOpen ? Rail.OpenPaneLength : Rail.CompactPaneLength;
-        if (!_uiSettings.AnimationsEnabled || from == 0 || from == Rail.Width) return;
+        RailHost.Width = Rail.IsPaneOpen ? Rail.OpenPaneLength : Rail.CompactPaneLength;
+        if (!_uiSettings.AnimationsEnabled || from == 0 || from == RailHost.Width) return;
         // Move the content edge continuously, keeping right-aligned controls anchored.
-        Animate(_resize, Rail, "Width", from, Rail.Width, 220);
+        Animate(_resize, RailHost, "Width", from, RailHost.Width, 220);
         _resize.Begin();
     }
 
-    private void EnterPage(bool forward)
+    private void PrepareTransition(bool nested)
     {
         _enter.Stop();
         _enter.Children.Clear();
+        Outgoing.Children.Clear();
+        if (!nested || !_uiSettings.AnimationsEnabled || Viewport.ActualWidth <= 0) return;
+        var previous = Body;
+        double offset = Scroll.VerticalOffset;
+        previous.Width = previous.ActualWidth;
+        Body = NewBody();
+        Scroll.Content = Body;
+        Canvas.SetTop(previous, -offset);
+        Outgoing.Children.Add(previous);
+    }
+
+    private void EnterPage(bool forward, bool nested)
+    {
         if (!_uiSettings.AnimationsEnabled || !_initialized) return;
-        Animate(_enter, PageOffset, "Y", forward ? 16 : -16, 0, 240);
-        Animate(_enter, PageContent, "Opacity", .25, 1, 190);
+        if (nested)
+        {
+            double distance = Math.Clamp(Viewport.ActualWidth * .12, 42, 84) * (forward ? 1 : -1);
+            Animate(_enter, ExitOffset, "X", 0, -distance * .65, 165);
+            Animate(_enter, Outgoing, "Opacity", 1, 0, 115);
+            Animate(_enter, SlideOffset, "X", distance, 0, 280);
+            Animate(_enter, Scroll, "Opacity", 0, 1, 200);
+        }
+        else
+        {
+            Animate(_enter, PageOffset, "Y", forward ? 16 : -16, 0, 240);
+            Animate(_enter, PageContent, "Opacity", .25, 1, 190);
+        }
         _enter.Begin();
     }
 
@@ -158,7 +216,7 @@ public sealed partial class Dashboard : Window
         }
         if (type == "toast")
         {
-            Warn(Data["labels"].S("toast." + message.S("toast")) is { Length: > 0 } text ? text.Replace("{code}", message.S("code")) : Words(message.S("toast")));
+            ShowNotice(message);
             return;
         }
         if (type == "preview" && Capture)
@@ -223,16 +281,29 @@ public sealed partial class Dashboard : Window
                 Send(new { type = "readings" });
                 return;
             }
+            if (message.B("testWelcome"))
+            {
+                if (_page != "Welcome" || Rail.MenuItems.Count != 1 || Rail.FooterMenuItems.Count != 2 ||
+                    Rail.SelectedItem != Rail.MenuItems[0]) throw new InvalidOperationException("Empty state navigation");
+                Send(new { type = "welcome" });
+                return;
+            }
             if (message.B("testOffline"))
             {
-                var card = (Grid)Body.Children.OfType<Border>().First().Child;
-                if (_batteryStrip != null || card.Children.Count != 2) throw new InvalidOperationException("Stale offline card");
-                var id = _model.Devices.First().S("id");
-                Navigate(new("Device", id));
+                Render();
+                if (_batteryStrip != null || _page != "Device") throw new InvalidOperationException("Stale offline card");
                 if (Body.Children.OfType<Border>().Select(x => x.Child).OfType<Grid>()
                     .SelectMany(g => g.Children.OfType<Microsoft.UI.Xaml.Controls.Primitives.ToggleButton>()).Any(b => b.IsEnabled))
                     throw new InvalidOperationException("Offline listening controls");
-                Back();
+                if (_model.Devices.First()["saved"]?["eq"] != null)
+                {
+                    Navigate(_location with { Section = "Equalizer" });
+                    var controls = Body.Children.OfType<Border>().Select(b => b.Child).OfType<Grid>()
+                        .Select(g => g.Children[1]).OfType<Control>().ToArray();
+                    if (controls.Length != 4 || controls.Any(c => c.IsEnabled))
+                        throw new InvalidOperationException("Cached equalizer must be visible and disabled");
+                    Back();
+                }
                 Send(new { type = "offline" });
                 return;
             }
@@ -280,11 +351,9 @@ public sealed partial class Dashboard : Window
             }
             if (message.B("testQuit"))
             {
-                var item = (NavigationViewItem)Rail.MenuItems[0];
-                if (QuitItem.SelectsOnInvoked || QuitItem.ActualWidth != item.ActualWidth ||
-                    QuitItem.ActualHeight != item.ActualHeight || QuitItem.ActualHeight == 0)
-                    throw new InvalidOperationException("Unexpected footer navigation layout");
-                _ = ConfirmQuitAsync();
+                if (_page != "Settings") Navigate(new("Settings"));
+                var quit = (Button)((Grid)((Border)Body.Children.Last()).Child).Children[1];
+                InvokeButton(quit);
                 return;
             }
             if (message.B("cancelQuit") || message.B("confirmQuit"))
@@ -308,8 +377,8 @@ public sealed partial class Dashboard : Window
                 return;
             }
             if (message["paneOpen"] != null) Rail.IsPaneOpen = message.B("paneOpen");
-            Rail.SelectedItem = Rail.MenuItems
-                .OfType<NavigationViewItem>().FirstOrDefault(i => i.Tag.ToString() == message.S("page")) ?? Rail.SelectedItem;
+            if (message.S("page") == "Device") Navigate(Home());
+            else if (message.S("page") is { Length: > 0 } key) Rail.SelectedItem = ItemFor(key);
             if (message.B("expanded") && _page == "Settings") _expanded.Add("overlay");
             if (message["section"] != null)
             {
@@ -321,14 +390,14 @@ public sealed partial class Dashboard : Window
         }
         if (type == "volume") { UpdateVolume(message); return; }
         _model.Update(message);
-        if (type is "init" or "devices") SyncDeviceItems();
-        if (type == "devices" && _location.Id != "" && !_model.Devices.Any(d => d.S("id") == _location.Id))
-        {
-            Navigate(new("Devices"), 0);
-            return;
-        }
+        if ((_noticeId is "serviceDown" or "bluetoothNative") &&
+            ((type == "devices" && _model.Attached.S("conn") == "connected") || Data.B("restartPending")))
+            DismissNotice();
+        if ((_noticeId is "micFailed" or "micModeStopped") && type == "mic" && Data.S("mic") == "live")
+            DismissNotice();
         if (type is "init" or "devices")
         {
+            SyncDeviceItems();
             string id = _model.Attached.S("conn") == "connected" ? Data.S("attached") : "";
             if (_subtitleId != id)
             {
@@ -338,7 +407,20 @@ public sealed partial class Dashboard : Window
                 _batteryStrip = null;
             }
         }
-        if (type is "init" or "labels") Relabel();
+        if (type == "init" || (type == "devices" && _page is "Welcome" or "Device" &&
+            !NavigationItems.Any(item => (string)item.Tag == _location.Key)))
+        {
+            _history.Clear();
+            _expanded.Clear();
+            TitleStrip.IsBackButtonEnabled = false;
+            _location = Home();
+            _page = _location.Page;
+            ReportDeviceHome();
+            Rail.SelectedItem = ItemFor(_location.Key);
+            Scroll.ChangeView(null, 0, null, true);
+            DismissNotice();
+        }
+        if (type is "init" or "labels") { ResetIdentity(); Relabel(); }
         if (type == "init")
         {
             _initialized = true;
@@ -346,17 +428,20 @@ public sealed partial class Dashboard : Window
             if (Capture) Root.Background = new SolidColorBrush(Root.RequestedTheme == ElementTheme.Light
                 ? Microsoft.UI.Colors.WhiteSmoke : Windows.UI.Color.FromArgb(255, 31, 33, 38));
             Render();
+            PageHost.Opacity = 1;
+            PageHost.IsHitTestVisible = true;
+            StartupProgress.IsIndeterminate = false;
+            StartupProgress.Visibility = Visibility.Collapsed;
             if (Capture) AppWindow.Show(false);
-            else Activate();
             return;
         }
         if (type is "battery" or "ear") { UpdateCharges(); return; }
         if (type is "accent" or "heartRate"
             || type == "mic"
             || (type == "hotkeys" && _page != "Hotkeys")
-            || (type == "devices" && _page is not ("Device" or "Devices" or "Hotkeys"))
+            || (type == "devices" && _page is not ("Device" or "Welcome" or "Hotkeys"))
             || (type is "state" or "hostSettings" or "checking" or "caps" or "settings" or "listeningMode"
-                && _page is not ("Device" or "Devices"))) return;
+                && _page is not ("Device" or "Welcome"))) return;
         if (_scheduled) return;
         _scheduled = true;
         DispatcherQueue.TryEnqueue(() => { _scheduled = false; Render(); });
@@ -381,16 +466,64 @@ public sealed partial class Dashboard : Window
 
     private async void InspectDevice()
     {
-        var card = (Grid)Body.Children.OfType<Border>().First().Child;
-        InvokeButton((Button)card.Children[0]);
-        await Task.Delay(250);
-        if (_location.Id == "" || _page != "Device" || Rail.SelectedItem is not NavigationViewItem selected ||
-            (string)selected.Tag != _location.Key || !TitleStrip.IsBackButtonEnabled) throw new InvalidOperationException("Device navigation");
+        if (_page != "Device" || Rail.SelectedItem is not NavigationViewItem selected ||
+            (string)selected.Tag != _location.Key || TitleStrip.IsBackButtonEnabled)
+            throw new InvalidOperationException("Initial device navigation");
+        // The native host can request this probe before the first layout pass.
+        for (int i = 0; i < 50 && DeviceHeader.ActualHeight == 0; i++) await Task.Delay(20);
+        double full = DeviceHeader.ActualHeight;
+        double origin = Viewport.TransformToVisual(Root).TransformPoint(new(0, 0)).Y;
+        async Task CheckHeader()
+        {
+            for (int i = 0; i < 16; i++)
+            {
+                await Task.Delay(20);
+                double y = Viewport.TransformToVisual(Root).TransformPoint(new(0, 0)).Y;
+                if (Math.Abs(full - DeviceHeader.ActualHeight) > .5 || Math.Abs(origin - y) > .5)
+                    throw new InvalidOperationException($"Header shifted: {full} to {DeviceHeader.ActualHeight}, viewport {origin} to {y}");
+            }
+        }
+        Navigate(_location with { Section = "Audio & Routing" });
+        await CheckHeader();
+        var originalStrip = _batteryStrip;
+        var originalReading = originalStrip?.Children.FirstOrDefault();
+        Render();
+        if (originalStrip != _batteryStrip || originalReading != _batteryStrip?.Children.FirstOrDefault())
+            throw new InvalidOperationException("Settings echo replaced battery header");
+        if (DeviceHeader.Visibility != Visibility.Visible || PathBar.Visibility != Visibility.Visible ||
+            _path.Length != 2 || DeviceHeader.ActualHeight <= 0) throw new InvalidOperationException("Missing fixed header");
+        Navigate(_location with { Section = "Equalizer" });
+        await CheckHeader();
+        Slider[] Bands() => Body.Children.OfType<Border>().Select(card => card.Child).OfType<Grid>()
+            .Select(g => g.Children.LastOrDefault()).OfType<Slider>().ToArray();
+        var bands = Bands();
+        Render();
+        if (bands.Length != 3 || !bands.SequenceEqual(Bands()))
+            throw new InvalidOperationException("An EQ echo replaced a slider");
+        if (_path.Length != 3 || _path[1].Section != "Audio & Routing") throw new InvalidOperationException("Device path");
+        ReturnToAncestor(1);
+        await CheckHeader();
+        if (_location.Section != "Audio & Routing") throw new InvalidOperationException("Parent navigation");
+        Navigate(_location with { Section = "Equalizer" });
+        await Task.Delay(320);
+        ReturnToAncestor(0);
+        await CheckHeader();
+        if (_location.Section != "" || _history.Count != 0 || !ReferenceEquals(Rail.SelectedItem, selected)) throw new InvalidOperationException("Device back");
+        if (Math.Abs(full - DeviceHeader.ActualHeight) > 1) throw new InvalidOperationException("Header height not restored");
+        Navigate(_location with { Section = "Controls & Gestures" });
+        ModeRow Cycle() => Body.Children.OfType<Border>().Select(card => card.Tag).OfType<ModeRow>().Single();
+        var original = Cycle();
+        var device = _model.Devices.Single(d => d.S("id") == _location.Id);
+        var saved = device["stemModes"];
+        device["stemModes"] = new JsonArray("adaptive", "transparency", "noiseCancellation");
+        Render();
+        if (Cycle() != original || !original.Buttons.Zip(original.Modes).All(p => p.First.IsChecked == (p.Second != "off")))
+            throw new InvalidOperationException("Cycle controls recreated or stale after echo");
+        device["stemModes"] = saved;
+        Render();
+        if (Cycle() != original || original.Buttons.Count(b => b.IsChecked == true) != 2)
+            throw new InvalidOperationException("Cycle controls lost state");
         Back();
-        await Task.Delay(250);
-        if (_location.Id != "" || Rail.SelectedItem != Rail.MenuItems[0]) throw new InvalidOperationException("Device back");
-        Rail.SelectedItem = selected;
-        if (_location.Key != (string)selected.Tag) throw new InvalidOperationException("Direct device navigation");
         Navigate(_location with { Section = "Battery" });
         Scroll.UpdateLayout();
         var rows = Body.Children.OfType<Border>().Select(b => b.Child).OfType<Grid>().ToArray();
@@ -398,10 +531,18 @@ public sealed partial class Dashboard : Window
             throw new InvalidOperationException("Battery page");
         var notifications = rows[0].Children.OfType<ToggleSwitch>().Single();
         Render();
-        if (!ReferenceEquals(notifications, ((Grid)((Border)Body.Children[1]).Child).Children[1]))
+        if (!ReferenceEquals(notifications, ((Grid)((Border)Body.Children[0]).Child).Children[1]))
             throw new InvalidOperationException("Switch replaced during refresh");
         Back();
-        Back();
+        if (selected.Icon is not PathIcon { Width: 16, Height: 16 })
+            throw new InvalidOperationException("Device outline exceeds the navigation icon slot");
+        ShowNotice(new JsonObject { ["toast"] = "volumeUnavailable", ["device"] = "other" });
+        ShowNotice(new JsonObject { ["toast"] = "unknown", ["code"] = "internal" });
+        if (Notice.IsOpen) throw new InvalidOperationException("Unexpected technical or unrelated notice");
+        ShowNotice(new JsonObject { ["toast"] = "volumeUnavailable", ["device"] = _location.Id });
+        if (!Notice.IsOpen || Notice.Severity != InfoBarSeverity.Informational || !_noticeTimer.IsEnabled)
+            throw new InvalidOperationException("Missing transient volume feedback");
+        DismissNotice();
         Send(new { type = "device" });
     }
 
@@ -415,16 +556,21 @@ public sealed partial class Dashboard : Window
         double left = list.TransformToVisual(combo).TransformPoint(new(0, 0)).X;
         double width = list.ActualWidth - combo.ActualWidth;
         combo.IsDropDownOpen = false;
+        if (!Rail.IsPaneOpen)
+        {
+            Rail.IsPaneOpen = true;
+            await Task.Delay(330);
+        }
         Rail.IsPaneOpen = false;
         bool sliding = false, fading = false;
         for (int i = 0; i < 15; i++)
         {
             await Task.Delay(20);
-            sliding |= Rail.ActualWidth > Rail.CompactPaneLength && Rail.ActualWidth < Rail.OpenPaneLength;
+            sliding |= RailHost.ActualWidth > Rail.CompactPaneLength && RailHost.ActualWidth < Rail.OpenPaneLength;
         }
         Rail.IsPaneOpen = true;
         await Task.Delay(330);
-        Rail.SelectedItem = Rail.MenuItems[PageIndex("Hotkeys")];
+        Rail.SelectedItem = ItemFor("Hotkeys");
         for (int i = 0; i < 15; i++)
         {
             await Task.Delay(20);
@@ -436,19 +582,41 @@ public sealed partial class Dashboard : Window
     private void DismissNotice()
     {
         _noticeTimer.Stop();
+        _noticeId = null;
         Notice.Visibility = Visibility.Collapsed;
         if (Notice.IsOpen) Notice.IsOpen = false;
     }
 
-    private void Warn(string message)
+    private void ShowNotice(JsonObject message)
     {
-        if (_page is not ("Device" or "Devices")) return;
-        Notice.Visibility = Visibility.Visible;
-        Notice.Severity = InfoBarSeverity.Warning;
-        Notice.Message = message;
-        Notice.IsOpen = true;
+        string id = message.S("toast");
+        string device = message.S("device");
+        if (device.Length != 0 && (_page != "Device" || device != _location.Id)) return;
+        // Setup already has a persistent, state-driven row. Keep diagnostic codes in the log.
+        if (id == "restartToFinish" || id == "serviceDown" && Data.B("restartPending")) return;
+        string text = id switch
+        {
+            "volumeUnavailable" => T("Windows couldn’t adjust the volume."),
+            "logsUnavailable" => T("Couldn’t open the log folder."),
+            "noResponse" or "connectFailed" or "disconnectFailed" or "bluetoothOff" or
+            "micFailed" or "handsFreeFailed" or "micModelFailed" or "micModeStopped" or
+            "settingsReset" or "serviceDown" or "bluetoothNative" => Data["labels"].S("toast." + id),
+            _ => ""
+        };
+        if (string.IsNullOrWhiteSpace(text)) return;
+        bool warning = id is "serviceDown" or "settingsReset" or "micModeStopped" or "micFailed";
+        if (!warning && Notice.IsOpen && Notice.Severity == InfoBarSeverity.Warning) return;
         _noticeTimer.Stop();
-        _noticeTimer.Start();
+        _noticeId = id;
+        Notice.Visibility = Visibility.Visible;
+        Notice.Severity = warning ? InfoBarSeverity.Warning : InfoBarSeverity.Informational;
+        Notice.Message = text;
+        Notice.IsOpen = true;
+        if (id is not ("serviceDown" or "settingsReset"))
+        {
+            _noticeTimer.Interval = TimeSpan.FromSeconds(warning ? 8 : 4);
+            _noticeTimer.Start();
+        }
     }
 
     private Border Card(UIElement content, double padding = 16) => new()
@@ -505,6 +673,18 @@ public sealed partial class Dashboard : Window
     {
         int index = _rowIndex++;
         if (index >= Body.Children.Count) { Body.Children.Add(row); return; }
+        // Preserve the actual Thumb (including pointer capture) as settings
+        // notifications rebuild the surrounding device model.
+        if (Body.Children[index] is Border { Child: Grid prior } &&
+            row is Border { Child: Grid updatedRow } &&
+            prior.Children.LastOrDefault() is Slider { Tag: not null } current &&
+            updatedRow.Children.LastOrDefault() is Slider { Tag: not null } incoming &&
+            current.Minimum == incoming.Minimum && current.Maximum == incoming.Maximum &&
+            AutomationProperties.GetName(current) == AutomationProperties.GetName(incoming))
+        {
+            SyncPercent(current, incoming);
+            return;
+        }
         if (Body.Children[index] is Border oldCard && row is Border newCard &&
             Equals(oldCard.Tag, newCard.Tag) &&
             SwitchRow(oldCard.Child) is Grid oldRow && SwitchRow(newCard.Child) is Grid newRow &&
@@ -538,22 +718,20 @@ public sealed partial class Dashboard : Window
         if (!_initialized || _recording != null) return;
         if (_pickerOpen) { _renderPending = true; return; }
         _renderPending = false;
-        _batteryFade?.Stop();
-        _batteryFade = null;
-        _connectedLabel = null;
-        _batteryStrip = null;
         _volumeTimer.Stop();
         _volume = null;
         _rowIndex = 0;
         if (_renderedLocation != _location || _page is not ("Device" or "Settings")) Body.Children.Clear();
         _renderedLocation = _location;
+        if (_page != "Device") DeviceHeader.Visibility = Visibility.Collapsed;
+        if (_page != "Device") ResetIdentity();
         switch (_page)
         {
-            case "Devices": Devices(); break;
+            case "Welcome": Welcome(); break;
             case "Device":
                 if (_location.Id != "" && _model.Devices.FirstOrDefault(d => d.S("id") == _location.Id) is { } device)
                     DevicePage(device);
-                else Devices();
+                else { DeviceHeader.Visibility = Visibility.Collapsed; Welcome(); }
                 break;
             case "Hotkeys": Hotkeys(); break;
             case "Settings": Settings(); break;
@@ -561,16 +739,27 @@ public sealed partial class Dashboard : Window
         while (Body.Children.Count > _rowIndex) Body.Children.RemoveAt(Body.Children.Count - 1);
     }
 
-    private void Devices()
+    private void SetupWarnings()
     {
-        if (Data.B("adapterUnsupported")) Setting("Bluetooth adapter unavailable", ActionButton("Retry", () => Send(new { type = "retryBluetooth" })));
-        if (Data.B("restartPending")) AppendRow(Card(Label("Restart Windows to finish Bluetooth setup.")));
-        var devices = _model.Devices
-            .OrderByDescending(d => d.S("conn") == "connected").ToArray();
-        if (devices.Length == 0)
-            AppendRow(Card(Label(T("No paired AirPods"), opacity: .7)));
-        foreach (var d in devices) DeviceCard(d);
-        UpdateCharges();
+        if (Data.B("adapterUnsupported")) Setting(Local("device.adapter", "Bluetooth Adapter Unavailable"), ActionButton(Local("device.tryAgain", "Try Again"), () => Send(new { type = "retryBluetooth" })));
+        if (Data.B("restartPending")) AppendRow(Card(Label(Local("device.restart", "Restart your PC to finish setting up Bluetooth."))));
+    }
+
+    private void Welcome()
+    {
+        SetupWarnings();
+        var title = Label(T("Welcome to AirPods Utility"), 24, true);
+        title.TextWrapping = TextWrapping.Wrap;
+        var help = Label(T("Pair your AirPods in Windows Bluetooth settings to get started."), opacity: .7);
+        help.TextWrapping = TextWrapping.Wrap;
+        help.TextAlignment = TextAlignment.Center;
+        var open = ActionButton(Stack(true, 8, Label(T("Open Bluetooth Settings")), Icon("\uE8A7", 14)),
+            async () => await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:bluetooth")));
+        open.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        var welcome = Stack(false, 14, ProductImage("AirPods Pro 3", "pro", 112), title, help, open);
+        foreach (FrameworkElement child in welcome.Children) child.HorizontalAlignment = HorizontalAlignment.Center;
+        welcome.Margin = new(12, 52, 12, 0);
+        AppendRow(welcome);
     }
 
     private TextBlock ConnectionStatus(JsonObject d)
@@ -580,31 +769,6 @@ public sealed partial class Dashboard : Window
         if (text.Length == 0 || status != "connected")
             text = Local("status." + status, status == "elsewhere" ? "Connected to another device" : Words(status));
         return Label(text, 14, opacity: .65);
-    }
-
-    private void DeviceCard(JsonObject d)
-    {
-        string id = d.S("id"), status = d.S("conn");
-        bool connected = status == "connected";
-        bool live = connected && Data.S("attached") == id;
-        var name = Label(d.S("name"), 20);
-        ToolTipService.SetToolTip(name, d.S("name"));
-        var action = ConnectionButton(d);
-        var illustration = ProductImage(d.S("model"), d.S("art"), 48);
-        var identity = Stack(false, 4, name, DeviceSubtitle(d, live));
-        illustration.IsHitTestVisible = identity.IsHitTestVisible = false;
-        var header = new Grid { ColumnSpacing = 14, VerticalAlignment = VerticalAlignment.Center, Padding = new(0, 7, 0, 7) };
-        header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        header.ColumnDefinitions.Add(new());
-        header.ColumnDefinitions.Add(new() { Width = GridLength.Auto });
-        header.Children.Add(illustration);
-        Grid.SetColumn(identity, 1);
-        header.Children.Add(identity);
-        Grid.SetColumn(action, 2);
-        header.Children.Add(action);
-        header.Margin = new(16, 0, 52, 0);
-        var open = Chevron(d.S("name"), () => Navigate(new("Device", id)));
-        AppendRow(Card(new Grid { MinHeight = 76, Children = { open, header } }, 0));
     }
 
     private void Expandable(string id, string title, Grid header, StackPanel rows, double inset = 8)
@@ -672,10 +836,26 @@ public sealed partial class Dashboard : Window
         AppendRow(card);
     }
 
-    // A render rebuilds the controls, but the transition clock belongs to the connection.
+    // Only identity changes rebuild the header. Battery updates have their own lifetime.
     private string _subtitleId = "";
     private long _connectedAt;
     private long? _batteryFadeAt;
+    private (Location Page, string Name, string Status, string Peer, bool Attached, string Art, string Language)? _identityKey;
+    private (bool Single, string Readings)? _chargeKey;
+
+    private void ResetIdentity()
+    {
+        _identityKey = null;
+        _chargeKey = null;
+        _subtitleLayers = null;
+        _batteryFade?.Stop();
+        _batteryFade = null;
+        _connectedLabel = null;
+        _batteryStrip = null;
+        Identity.Children.Clear();
+    }
+
+    private Grid? _subtitleLayers;
     private BatteryStrip? _batteryStrip;
     private TextBlock? _connectedLabel;
     private Storyboard? _batteryFade;
@@ -686,7 +866,7 @@ public sealed partial class Dashboard : Window
         if (!live || device.S("playingOn").Length > 0) return connected;
         _connectedLabel = connected;
         _batteryStrip = new BatteryStrip { Opacity = 0 };
-        return new Grid { Children = { connected, _batteryStrip } };
+        return _subtitleLayers = new Grid { Children = { connected, _batteryStrip } };
     }
 
     private void UpdateCharges()
@@ -694,10 +874,13 @@ public sealed partial class Dashboard : Window
         if (_batteryStrip == null || _connectedLabel == null || _subtitleId != Data.S("attached")) return;
         var cells = _model.Session?["battery"];
         bool hasReadings = _batteryStrip.Children.Count > 0;
-        _batteryStrip.Children.Clear();
         var ear = _model.Session?["ear"];
         int? left = cells?["left"]?["pct"]?.GetValue<int>(), right = cells?["right"]?["pct"]?.GetValue<int>();
         bool single = (ear.S("left") == "inEar") != (ear.S("right") == "inEar");
+        var key = (single, cells?.ToJsonString() ?? "");
+        if (_chargeKey == key) return;
+        _chargeKey = key;
+        var readings = new List<(string Kind, int Percent)>();
         if (!single && left is int l && right is int r && Math.Abs(l - r) <= 10)
             Reading("buds", Math.Min(l, r));
         else
@@ -711,22 +894,74 @@ public sealed partial class Dashboard : Window
         void Reading(string key, int? percent)
         {
             if (percent is not int pct) return;
-            string label = key switch
+            readings.Add((key, pct));
+        }
+
+        bool sameLayout = _batteryStrip.Children.OfType<StackPanel>().Select(v => v.Tag as string)
+            .SequenceEqual(readings.Select(v => v.Kind));
+        BatteryStrip? previous = null;
+        if (!sameLayout)
+        {
+            var layers = _subtitleLayers!;
+            _batteryFade?.Stop();
+            _batteryFade = null;
+            while (layers.Children.Count > 1) layers.Children.RemoveAt(1);
+            if (hasReadings && _uiSettings.AnimationsEnabled && !Capture)
+            {
+                previous = _batteryStrip;
+                previous.IsHitTestVisible = false;
+                AutomationProperties.SetAccessibilityView(previous, Microsoft.UI.Xaml.Automation.Peers.AccessibilityView.Raw);
+                layers.Children.Add(previous);
+            }
+            _batteryStrip = new BatteryStrip();
+            layers.Children.Add(_batteryStrip);
+        }
+        for (int i = 0; i < readings.Count; i++)
+        {
+            var (kind, pct) = readings[i];
+            string label = kind switch
             {
                 "buds" => "AirPods", "headphone" => "AirPods Max",
-                _ => Local("battery." + key, Words(key))
+                _ => Local("battery." + kind, Words(kind))
             };
             var text = Local("battery.pct", "{pct}%").Replace("{pct}", pct.ToString());
-            var symbol = new BatteryGlyph(key, _model.Attached.S("art") == "pro");
-            var reading = Stack(true, 3, symbol, Label(text));
-            reading.Opacity = .65;
+            StackPanel reading;
+            if (sameLayout)
+            {
+                reading = (StackPanel)_batteryStrip.Children[i];
+                ((TextBlock)reading.Children[1]).Text = text;
+            }
+            else
+            {
+                reading = Stack(true, 3, new BatteryGlyph(kind, _model.Attached.S("art") == "pro"), Label(text));
+                reading.Tag = kind;
+                reading.Opacity = .65;
+                _batteryStrip.Children.Add(reading);
+            }
             AutomationProperties.SetName(reading, $"{label} {text}");
-            ToolTipService.SetToolTip(reading, (cells?[key]).B("optimized") ? T("Optimized Charge Limit") : label);
-            _batteryStrip.Children.Add(reading);
+            ToolTipService.SetToolTip(reading, (cells?[kind]).B("optimized") ? T("Optimized Charge Limit") : label);
         }
         bool show = _batteryStrip.Children.Count > 0;
-        if (hasReadings == show) return;
-        _batteryFade?.Stop();
+        if (sameLayout) return;
+        if (previous != null)
+        {
+            var layers = _subtitleLayers!;
+            var transition = new Storyboard();
+            _connectedLabel.Opacity = show ? 0 : .68;
+            _batteryStrip.Opacity = show ? 1 : 0;
+            Animate(transition, previous, "Opacity", 1, 0, 130);
+            Animate(transition, show ? _batteryStrip : _connectedLabel, "Opacity", 0, show ? 1 : .68, 180);
+            transition.Completed += (_, _) =>
+            {
+                if (_batteryFade != transition) return;
+                layers.Children.Remove(previous);
+                transition.Stop();
+                _batteryFade = null;
+            };
+            _batteryFade = transition;
+            transition.Begin();
+            return;
+        }
         _connectedLabel.Opacity = show ? 0 : .68;
         _batteryStrip.Opacity = show ? 1 : 0;
         if (!show || !_uiSettings.AnimationsEnabled) return;

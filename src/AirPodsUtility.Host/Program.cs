@@ -64,16 +64,19 @@ internal static class Program
         Log.Info("app", $"locales loaded: {string.Join(',', locales.Files.Keys)}");
 
         var settings = new SettingsStore();
-        var connections = new ConnectionManager(settings);
+        Log.SetLevel(settings.Ui.LogLevel);
+        var transport = new AudioTransport(new WindowsAudio());
+        using var media = new MediaSessions();
+        var connections = new ConnectionManager(settings, media, transport.IsPriming);
         var mic = new MicPipeline(connections);
-        var keepAlive = new LowLatencyKeepAlive(connections);
         var ducker = new ConversationDucker(connections, mic);
-        _ = new EarPause(connections);
+        _ = new EarPause(connections, transport);
         var nearby = new NearbyService(connections);
         // Opening the case releases a pair the user disconnected while Windows still has its link up.
         nearby.CaseOpened += connections.OnCaseOpened;
-        var app = new TrayApp(settings, connections, nearby, mic, keepAlive, ducker, locales, startHidden: startup);
-        using var defaultOutput = new DefaultOutputWatcher(connections);
+        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        var coordinator = new ConnectionCoordinator(connections, nearby, mic, transport, media, SynchronizationContext.Current!);
+        var app = new TrayApp(settings, connections, coordinator, nearby, mic, ducker, locales, startHidden: startup);
         connections.Start();
         nearby.Start();
         Application.Run(app);

@@ -12,7 +12,6 @@ public sealed partial class BatteryGlyph : UserControl
         InitializeComponent();
         var (asset, width, height) = kind switch
         {
-            "menu" => ("battery.50percent", 22, 11),
             "headphone" => ("airpodsmax", 18, 18),
             "case" when pro => ("airpodspro.chargingcase.wireless.fill", 20, 15),
             "case" => ("airpods.chargingcase.wireless.fill", 15, 17),

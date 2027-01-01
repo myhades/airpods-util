@@ -2,6 +2,32 @@ using System.Collections.Frozen;
 
 namespace AirPodsUtility.Host.Core;
 
+/// <summary>Features reported over AAP or in the model baseline; features in neither are hidden.</summary>
+[Flags]
+public enum DeviceCapabilities
+{
+    None = 0,
+    /// <summary>Listening mode 0x0D: Off, Noise Cancellation, Transparency.</summary>
+    ListeningMode = 1 << 0,
+    /// <summary>Adaptive listening mode: adaptive strength 0x2E reported, or listening mode 4 seen.</summary>
+    Adaptive = 1 << 1,
+    EarDetection = 1 << 2,
+    ConversationAwareness = 1 << 3,
+    OneBudAnc = 1 << 4,
+    PersonalizedVolume = 1 << 5,
+    AllowOff = 1 << 6,
+    MicSide = 1 << 7,
+    PressSpeed = 1 << 8,
+    HoldDuration = 1 << 9,
+    ToneVolume = 1 << 10,
+    /// <summary>Hearing aid 0x2C reported.</summary>
+    HearingAid = 1 << 11,
+    /// <summary>Heart-rate state 0x30 reported, or a heart-rate reading arrived.</summary>
+    HeartRate = 1 << 12,
+    /// <summary>Media Assist record (AAP 0x53) reported.</summary>
+    MediaAssist = 1 << 13,
+}
+
 /// <summary>
 /// Art is the illustration key; SingleBattery means one battery (AirPods Max) instead of left, right and case.
 /// StereoMic: the AAP 0x58 mic stream (Apple's studio-quality recording, H2 chip), which keeps audio in stereo.

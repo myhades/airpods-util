@@ -3,11 +3,20 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/AirPodsUtility.Service/Audio/AudioChannels.cs" Link="AudioChannels.cs" />
+    <Compile Include="../../src/AirPodsUtility.Service/Audio/AvdtpState.cs" Link="AvdtpState.cs" />
+    <Compile Include="../../src/AirPodsUtility.Service/Audio/StreamStart.cs" Link="StreamStart.cs" />
+    <Compile Include="../../src/AirPodsUtility.Service/Routing/LinkRouting.cs" Link="LinkRouting.cs" />
+    <Compile Include="../../src/AirPodsUtility.Service/Routing/RoutingState.cs" Link="RoutingState.cs" />
     <Compile Include="../../src/AirPodsUtility.Service/Routing/RoutingAnnouncement.cs" Link="RoutingAnnouncement.cs" />
     <Compile Include="../../src/AirPodsUtility.Service/Audio/HandsFreeAg.cs" Link="HandsFreeAg.cs" />
     <Compile Include="../../src/AirPodsUtility.Service/Routing/SmartRouting.Reader.cs" Link="SmartRouting.Reader.cs" />
     <Compile Include="../../src/AirPodsUtility.Service/Routing/SmartRouting.cs" Link="SmartRouting.cs" />
+    <Compile Include="../../src/AirPodsUtility.Service/Audio/RenderRepair.cs" Link="RenderRepair.cs" />
+    <Compile Include="../../src/AirPodsUtility.Service/Bluetooth/ChannelOpen.cs" Link="ChannelOpen.cs" />
+    <Compile Include="../../src/AirPodsUtility.Service/Bluetooth/StartupPages.cs" Link="StartupPages.cs" />
     <Compile Include="../../src/AirPodsUtility.Service/Bluetooth/DeviceIdentity.cs" Link="DeviceIdentity.cs" />
+    <Compile Include="../../src/AirPodsUtility.Service/Bluetooth/ClassicAtt.cs" Link="ClassicAtt.cs" />
     <ProjectReference Include="../../src/AirPodsUtility.Host/AirPodsUtility.Host.csproj" />
   </ItemGroup>
 </Project>

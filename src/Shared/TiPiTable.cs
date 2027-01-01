@@ -15,7 +15,7 @@ internal readonly ref struct TiPiTable
     public int Count => _rows.Length / 8;
     public readonly record struct Host(ulong Address, byte State, byte Flags)
     {
-        public bool LastPlayerAndOwner => State == Connected && (Flags & 6) == 6;
+        public bool Owner => State == Connected && (Flags & 2) != 0;
     }
     public Host this[int index]
     {
@@ -68,7 +68,9 @@ internal readonly ref struct TiPiTable
             if (host.Address != local) peer = host;
         }
         bool dual = joining == 0 && connected == 2;
-        bool incoming = joining == 1 && connected == 1 && self.LastPlayerAndOwner;
+        // Flag 03 was observed on the current source during a three-host
+        // swap. LastPlayer is history. The caller must verify live playback.
+        bool incoming = joining == 1 && connected == 1 && self.Owner;
         bool third = Count >= 3 && self.Address != 0 &&
             (joining != 0 || connected > 2 || self.State == Offline);
         return new(dual && self.State == Connected ? peer.Address : 0, third,

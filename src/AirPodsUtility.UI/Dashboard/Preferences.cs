@@ -78,7 +78,7 @@ public sealed partial class Dashboard
             {
                 Data["extraConnections"] = value;
                 Send(new { type = "setExtraConnections", value });
-            }), T("Show when AirPods are connecting or have disconnected."));
+            }), T("Show when your AirPods are connecting or have disconnected. Also show device switches when no audio is playing."));
         Expandable("overlay", T("Status Overlay"), header, Stack(false, 0, row, extra), inset: 0);
         Setting("Theme", Choice(["auto", "dark", "light"], Data.S("theme"), theme =>
         {
@@ -95,7 +95,7 @@ public sealed partial class Dashboard
             Send(new { type = "setLanguage", code });
         }, code => code == "" ? Local("lang.sameAsWindows", "Same as Windows") : languages[code]);
         language.Name = "LanguagePicker";
-        Setting("Language", language, T("Restart application to apply changes."));
+        Setting("Language", language, T("Restart the app to change the language."));
         Group("General");
         foreach (var (key, title, type) in new[] { ("startup", "Start with Windows", "setStartup"), ("hideTray", "Hide Tray Icon", "setHideTray") })
             Setting(title, Switch(Data.B(key), value =>
@@ -103,6 +103,20 @@ public sealed partial class Dashboard
                 Data[key] = value;
                 Send(new { type, value });
             }));
+        var folder = ActionButton(Icon("\uE8B7", 18), () => Send(new { type = "openLogs" }));
+        folder.Width = 44;
+        ToolTipService.SetToolTip(folder, T("Open log folder"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(folder, T("Open log folder"));
+        var level = Choice(["debug", "info", "warning", "error", "off"],
+            Data.S("logLevel") is "debug" or "warning" or "error" or "off" ? Data.S("logLevel") : "info", value =>
+            {
+                Data["logLevel"] = value;
+                Send(new { type = "setLogLevel", value });
+            }, key => T(Words(key)));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(level, T("Debug log"));
+        Setting("Debug log", Stack(true, 8, folder, level));
+        Setting("Quit Application", ActionButton(T("Quit"), async () => await ConfirmQuitAsync()),
+            T("Hotkeys, status overlays, and microphone processing will stop."));
     }
 
     private async void ConfirmRestart()
@@ -111,7 +125,7 @@ public sealed partial class Dashboard
         var dialog = new ContentDialog
         {
             XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme,
-            Title = T("Restart required"), Content = T("Restart application to apply changes."),
+            Title = T("Restart required"), Content = T("Restart the app to change the language."),
             PrimaryButtonText = T("Restart"), CloseButtonText = T("Cancel"),
             DefaultButton = ContentDialogButton.Close
         };

@@ -4,8 +4,8 @@ namespace AirPodsUtility.Service;
 
 internal static partial class SmartRouting
 {
-    internal enum Kind { None, Playback, Request, Answer, Takeover, Reverse, Routed, Manual, Proactive }
-    internal readonly record struct Relay(Kind Kind, int Score = 0, uint Id = 0, int Result = 0);
+    internal enum Kind { None, Playback, Request, Answer, Takeover, Reverse, Routed, Manual, Proactive, Activity }
+    internal readonly record struct Relay(Kind Kind, int Score = 0, uint Id = 0, int Result = 0, int IdleSeconds = 0);
 
     [Flags]
     private enum Field
@@ -20,6 +20,7 @@ internal static partial class SmartRouting
         Release = 128,
         Reverse = 256,
         Reason = 512,
+        Nearby = 1024, Idle = 2048, NewPair = 4096,
     }
 
     // Flat, bounded subset of OPACK observed on the audio arbitration relay.
@@ -93,6 +94,7 @@ internal static partial class SmartRouting
         long id = 0, score = 0, remote = 0, answer = 0, category = 0;
         bool request = false, release = false, reverse = false;
         int state = 0;
+        long nearby = -1, idle = -1, fresh = 0;
         Kind reason = Kind.None;
         Field seen = 0;
         for (int i = 0; i < packet[15] - 0xE0; i++)
@@ -121,6 +123,9 @@ internal static partial class SmartRouting
                     text.SequenceEqual("ManualRoute"u8) ? Kind.Manual :
                     text.SequenceEqual("ProactiveRouting"u8) ? Kind.Proactive : Kind.None;
             }
+            else if (key.SequenceEqual("nearbyAudioScore"u8)) { field = Field.Nearby; nearby = n; }
+            else if (key.SequenceEqual("idleTime"u8)) { field = Field.Idle; idle = n; }
+            else if (key.SequenceEqual("newTipi"u8)) { field = Field.NewPair; fresh = n; }
             else continue;
             if ((seen & field) != 0) return default;
             seen |= field;
@@ -128,6 +133,10 @@ internal static partial class SmartRouting
         if (!reader.Done) return default;
         return seen switch
         {
+            // Proximity score is independent of audio category and grants no ownership.
+            Field.Nearby | Field.Idle or Field.Nearby | Field.Idle | Field.NewPair
+                when nearby is >= 0 and <= 255 && idle is >= 0 and <= int.MaxValue =>
+                    new(Kind.Activity, (int)nearby, Result: fresh == -2 ? 1 : 0, IdleSeconds: (int)idle),
             Field.RequestId | Field.Score | Field.Request when request && id > 0 && score is >= 100 and <= 999 => new(Kind.Request, (int)score, (uint)id),
             Field.RequestId | Field.Answer | Field.RemoteScore when id > 0 && answer is >= 1 and <= 255 && remote is >= 0 and <= 999 =>
                 new(Kind.Answer, (int)remote, (uint)id, (int)answer),

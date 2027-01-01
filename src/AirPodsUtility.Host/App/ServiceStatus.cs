@@ -64,17 +64,36 @@ internal sealed class ServiceStatus : IDisposable
     }
 
     // A short-lived status connection keeps this acknowledgement independent of broadcasts.
-    internal static async Task<bool> SetSeamlessAsync(ulong address, bool enabled)
+    internal static Task<bool> TakeIncomingSetupAsync(ulong address) =>
+        RequestAsync(address, ServicePipes.IncomingSetupMessage, false, CancellationToken.None);
+
+    internal static Task<bool> SetAudioLatencyAsync(ulong address, byte ms) =>
+        RequestAsync(address, ServicePipes.AudioLatencyMessage, false, CancellationToken.None, ms);
+
+    internal static Task<bool> SetStartupGuardAsync(ulong address, bool enabled) =>
+        RequestAsync(address, ServicePipes.SetStartupGuardMessage, enabled, CancellationToken.None);
+
+    internal static Task<bool> SetSeamlessAsync(ulong address, bool enabled) =>
+        RequestAsync(address, ServicePipes.SetSeamlessMessage, enabled, CancellationToken.None);
+
+    internal static Task<bool> RepairRenderAsync(ulong address, CancellationToken ct) =>
+        RequestAsync(address, ServicePipes.RepairRenderMessage, false, ct);
+
+    private static async Task<bool> RequestAsync(ulong address, byte op, bool enabled, CancellationToken ct, byte? argument = null)
     {
         try
         {
             using var pipe = await Task.Run(() => ServicePipes.Connect(ServicePipes.ServicePipe, out _)).ConfigureAwait(false);
             if (pipe == null) return false;
-            using var timeout = new CancellationTokenSource(3000);
-            byte[] request = new byte[10];
-            request[0] = ServicePipes.SetSeamlessMessage;
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(3000);
+            timeout.Token.ThrowIfCancellationRequested();
+            byte[] request = new byte[op == ServicePipes.RepairRenderMessage ? 17 : 10];
+            request[0] = op;
             BinaryPrimitives.WriteUInt64LittleEndian(request.AsSpan(1), address);
-            request[9] = enabled ? (byte)1 : (byte)0;
+            if (op == ServicePipes.RepairRenderMessage)
+                BinaryPrimitives.WriteInt64LittleEndian(request.AsSpan(9), Environment.TickCount64);
+            else request[9] = argument ?? (enabled ? (byte)1 : (byte)0);
             await pipe.WriteAsync(request, timeout.Token).ConfigureAwait(false);
             byte[] reply = new byte[8192];
             while (true)
@@ -82,12 +101,12 @@ internal sealed class ServiceStatus : IDisposable
                 int n = await pipe.ReadAsync(reply, timeout.Token).ConfigureAwait(false);
                 if (n < 2 || !pipe.IsMessageComplete) return false;
                 if (reply[0] == ServicePipes.ServiceStateMessage) continue;
-                return n == 2 && reply[0] == ServicePipes.SetSeamlessMessage && reply[1] == 1;
+                return n == 2 && reply[0] == op && reply[1] == 1;
             }
         }
         catch (Exception e) when (e is IOException or OperationCanceledException or InvalidOperationException or UnauthorizedAccessException)
         {
-            Log.Warn("service", $"Seamless connection setting failed: {e.Message}");
+            Log.Warn("service", $"Request {op:X2} failed: {e.Message}");
             return false;
         }
     }

@@ -13,7 +13,6 @@ internal sealed class DeviceIdentity
     internal bool KeepHandsFreeControl => _apple;
     // A/B tests only on this selected pair. No changes to the adapter's Bluetooth name.
     internal bool MacLabel { get; private set; }
-    internal bool ReverseBanner { get; private set; }
     private readonly Action<string> _trace;
     private ushort _remote, _local, _transaction;
     private byte _id, _expected;
@@ -31,6 +30,38 @@ internal sealed class DeviceIdentity
     internal static string? ModeFor(ulong address, string? current, bool enabled) =>
         Select(address, current, static _ => { }) == null ? null :
             $"{(enabled ? "Apple" : "Observe")}:{address:X12}";
+
+    internal static bool ProtectStartup(ulong address, string? target, object? preference) =>
+        Select(address, target, static _ => { }) is { } identity && (identity._apple || preference is 1);
+
+    internal static bool ProtectStartup(ulong address)
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\AirPodsUtility");
+            return ProtectStartup(address, key?.GetValue("DidTrial") as string, key?.GetValue($"StartupGuard-{address:X12}"));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool SetStartupGuard(ulong address, bool enabled)
+    {
+        try
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\AirPodsUtility", writable: true);
+            if (key == null || Select(address, key.GetValue("DidTrial") as string, static _ => { }) is not { KeepHandsFreeControl: false }) return false;
+            string name = $"StartupGuard-{address:X12}";
+            key.SetValue(name, enabled ? 1 : 0, RegistryValueKind.DWord);
+            return key.GetValue(name) is int stored && stored == (enabled ? 1 : 0);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return false;
+        }
+    }
 
     internal static bool SetEnabled(ulong address, bool enabled)
     {
@@ -60,7 +91,6 @@ internal sealed class DeviceIdentity
             {
                 const string key = @"HKEY_LOCAL_MACHINE\SOFTWARE\AirPodsUtility";
                 identity.MacLabel = Registry.GetValue(key, "RoutingLabel", null) is "Mac";
-                identity.ReverseBanner = Registry.GetValue(key, "RoutingReverseBanner", null) is 1;
             }
             return identity;
         }
@@ -82,8 +112,9 @@ internal sealed class DeviceIdentity
     private static ushort Le(ReadOnlySpan<byte> p) => BinaryPrimitives.ReadUInt16LittleEndian(p);
     private static ushort Be(ReadOnlySpan<byte> p) => BinaryPrimitives.ReadUInt16BigEndian(p);
 
-    // Passive BR/EDR ATT diagnostics only. Track endpoint direction and opcodes,
-    // never attribute values. Windows remains responsible for the bearer.
+    // Track native BR/EDR ATT separately. Never take a channel Windows
+    // has already requested or accepted. Do not log attribute values.
+    internal bool NativeAtt => _attLocal != 0 || _attRemote != 0;
     private ushort _attLocal, _attRemote;
     private byte _attId;
     private bool _attOutgoing;
@@ -136,12 +167,109 @@ internal sealed class DeviceIdentity
         _trace($"ATT {(outgoing ? "out" : "in")} opcode 0x{packet[0]:X2}");
     }
 
+    // Field offsets cross-checked against pabloaul/apple-wireshark
+    // plugins/fastconnect. Only the v5 prefix is understood.
+    internal static (ushort Cid, uint Profiles)? FastConnectEcho(byte code, ReadOnlySpan<byte> data) =>
+        FastConnectEcho(code, data, data.Length);
+
+    private static (ushort Cid, uint Profiles)? FastConnectEcho(byte code, ReadOnlySpan<byte> data, int length)
+    {
+        if (code == 8)
+        {
+            if (data.Length < 46 || Le(data) != length - 2) return null;
+            data = data[2..];
+        }
+        else if (code != 9 || data.Length < 42) return null;
+        if (Le(data) != code - 7 || Le(data[2..]) != 5 || Le(data[4..]) < 0x40) return null;
+        return (Le(data[4..]), BinaryPrimitives.ReadUInt32LittleEndian(data[8..]));
+    }
+
+    // A signaling identifier is scoped to the requester and ACL. Keep only
+    // metadata for the last v5 probe per direction. A reply is never proof
+    // that a profile was configured, even if both peers list the same mask.
+    private (byte Id, uint Mask)? _hostProbe, _peerProbe;
+
+    // The forwarding decision sees only 20 bytes (8 after both headers
+    // and the signaling header). Observe the rest without coalescing or
+    // delaying the Windows packet. A stream belongs to one ACL direction.
+    private readonly EchoStream _inbound = new(), _outbound = new();
+
+    internal void EchoStart(bool windows, ReadOnlySpan<byte> l2cap)
+    {
+        var stream = windows ? _outbound : _inbound;
+        stream.Remaining = l2cap.Length >= 4 && Le(l2cap[2..]) == 1 ? Le(l2cap) : 0;
+        stream.Have = 0;
+        if (stream.Remaining != 0) EchoContinue(windows, l2cap[4..]);
+    }
+
+    private sealed class EchoStream
+    {
+        internal readonly byte[] Prefix = new byte[4 + 46];
+        internal int Have, Remaining;
+    }
+
+    internal void EchoContinue(bool windows, ReadOnlySpan<byte> fragment)
+    {
+        var stream = windows ? _outbound : _inbound;
+        var prefix = stream.Prefix.AsSpan();
+        while (stream.Remaining > 0 && !fragment.IsEmpty)
+        {
+            int end = stream.Have < 4 ? 4 : 4 + Le(prefix[2..]);
+            int take = Math.Min(Math.Min(end - stream.Have, fragment.Length), stream.Remaining);
+            if (stream.Have < 4 || (stream.Have < prefix.Length && prefix[0] is 8 or 9))
+                fragment[..Math.Min(take, prefix.Length - stream.Have)].CopyTo(prefix[stream.Have..]);
+            fragment = fragment[take..];
+            stream.Have += take;
+            stream.Remaining -= take;
+            if (stream.Have < 4) continue;
+            int length = Le(prefix[2..]);
+            if (stream.Have != 4 + length) continue;
+            if (prefix[0] is 8 or 9)
+                ObserveEcho(windows, prefix[0], prefix[1], prefix.Slice(4, Math.Min(length, 46)), length);
+            stream.Have = 0;
+        }
+    }
+
+    private void ObserveEcho(bool outgoing, byte code, byte id, ReadOnlySpan<byte> data, int length)
+    {
+        if (id == 0) return;
+        ref var pending = ref ((outgoing == (code == 8)) ? ref _hostProbe : ref _peerProbe);
+        var header = FastConnectEcho(code, data, length);
+        string direction = outgoing ? "out" : "in";
+        if (code == 8)
+        {
+            if (pending?.Id == id) pending = null;
+            if (header is not { } probe)
+            {
+                if (length >= 4) _trace($"L2CAP {direction} echo request id={id} bytes={length} unclassified");
+                return;
+            }
+            pending = (id, probe.Profiles);
+            _trace($"FastConnect {direction} echo=8 id={id} cid={probe.Cid:X4} mask={probe.Profiles:X8} bytes={length}");
+            return;
+        }
+        bool matched = pending?.Id == id;
+        uint offered = pending?.Mask ?? 0;
+        if (matched) pending = null;
+        if (header is { } reply)
+            _trace($"FastConnect {direction} echo=9 id={id} cid={reply.Cid:X4} mask={reply.Profiles:X8} bytes={length} matched={matched} common={(matched ? offered & reply.Profiles : 0):X8}");
+        else if (matched)
+            _trace($"FastConnect {direction} echo=9 id={id} bytes={length} requestShape={FastConnectEcho(8, data, length) != null} validReply=False");
+    }
+
     // Follow only SDP channels initiated by the peer. Windows' own discovery of
     // remote services uses the opposite direction. State dies with the ACL link.
     internal void Signal(bool outgoing, byte code, byte id, ReadOnlySpan<byte> data)
     {
         if (data.Length < 4) return;
-        if (_apple) ObserveAttSignal(outgoing, code, id, data);
+        // Observe only. An ordinary echo or a reflected request is not a
+        // negotiated channel. Never claim the CID or advertise native profiles.
+        if (code is 8 or 9)
+        {
+            ObserveEcho(outgoing, code, id, data, data.Length);
+            return;
+        }
+        ObserveAttSignal(outgoing, code, id, data);
         ushort a = Le(data), b = Le(data[2..]);
         if (!outgoing && code == 2 && a == 1 && b >= 0x40)
         {
@@ -175,7 +303,9 @@ internal sealed class DeviceIdentity
         _pnp = head[0] == 4
             ? head.Length >= 9 && _pnpHandle == BinaryPrimitives.ReadUInt32BigEndian(head[5..])
             : head[5..].StartsWith<byte>([0x35, 3, 0x19, 0x12, 0]) || head[5..].StartsWith<byte>([0x36, 0, 3, 0x19, 0x12, 0]);
-        _trace($"query op={head[0]:X2} tid={_transaction:X4} did={_pnp}");
+        var service = head[0] is 2 or 6 && head.Length >= 10 && head[5..].StartsWith<byte>([0x35, 3, 0x19])
+            ? $" uuid=0x{Be(head[8..]):X4}" : "";
+        _trace($"query op={head[0]:X2} tid={_transaction:X4} did={_pnp}{service}");
     }
 
     internal void Response(ushort cid, Span<byte> pdu)

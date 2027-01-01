@@ -9,6 +9,7 @@ public sealed partial class EarPause
     private const int Unknown = -1;
     private static readonly TimeSpan ResumeWindow = TimeSpan.FromSeconds(15);
 
+    private readonly AudioTransport _transport;
     private readonly Lock _lock = new();
     // Under _lock.
     private AapSession? _session;
@@ -24,8 +25,9 @@ public sealed partial class EarPause
     // The native helper remembers paused sessions (apu_media_pause_all paused at least one since the last resume/forget).
     private bool _pending;
 
-    public EarPause(ConnectionManager connections)
+    internal EarPause(ConnectionManager connections, AudioTransport transport)
     {
+        _transport = transport;
         connections.Attached += OnAttached;
         connections.Detached += OnDetached;
     }
@@ -94,11 +96,11 @@ public sealed partial class EarPause
         if (!_running)
         {
             _running = true;
-            ThreadPool.UnsafeQueueUserWorkItem(static p => p.Run(), this, preferLocal: false);
+            _ = Task.Run(RunAsync);
         }
     }
 
-    private void Run()
+    private async Task RunAsync()
     {
         while (true)
         {
@@ -135,13 +137,13 @@ public sealed partial class EarPause
             }
             if (session is not null && count != _applied)
             {
-                Apply(session, _applied, count);
+                await ApplyAsync(session, _applied, count).ConfigureAwait(false);
                 _applied = count;
             }
         }
     }
 
-    private void Apply(AapSession session, int previous, int count)
+    private async Task ApplyAsync(AapSession session, int previous, int count)
     {
         string what = $"in ear {(previous == Unknown ? "?" : previous)} -> {count}";
         if (previous == Unknown)
@@ -151,7 +153,7 @@ public sealed partial class EarPause
         }
         if (count < previous)
         {
-            OnRemoved(session, what, count);
+            await OnRemovedAsync(session, what, count).ConfigureAwait(false);
             return;
         }
         if (!_pending)
@@ -160,7 +162,7 @@ public sealed partial class EarPause
             return;
         }
         _pending = false;
-        if (!CanAct(session, what))
+        if (!await CanActAsync(session, what).ConfigureAwait(false))
         {
             apu_media_forget();
             Log.Info("earpause", $"{what}: resume skipped, paused sessions forgotten");
@@ -171,9 +173,9 @@ public sealed partial class EarPause
     }
 
     // Never plays: pauses whatever is playing, and at 0 in ear starts the resume window.
-    private void OnRemoved(AapSession session, string what, int count)
+    private async Task OnRemovedAsync(AapSession session, string what, int count)
     {
-        if (CanAct(session, what))
+        if (await CanActAsync(session, what).ConfigureAwait(false))
         {
             int paused = apu_media_pause_all();
             _pending |= paused > 0;
@@ -244,14 +246,15 @@ public sealed partial class EarPause
         }
     }
 
-    private static bool CanAct(AapSession session, string what)
+    private async Task<bool> CanActAsync(AapSession session, string what)
     {
         if (session.State.EarDetection != true)
         {
             Log.Info("earpause", $"{what}: skipped, ear detection is {(session.State.EarDetection is null ? "unknown" : "off")}");
             return false;
         }
-        int output = DefaultOutputWatcher.apu_audio_is_default_output(session.Address);
+        int output = await _transport.IsDefaultAsync(session.Address).ConfigureAwait(false);
+        lock (_lock) if (_session != session || !_earDetectionOn) return false;
         if (output != 1)
         {
             Log.Info("earpause", $"{what}: skipped, AirPods are not the default output{(output < 0 ? $" (error 0x{output:X8})" : "")}");

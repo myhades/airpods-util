@@ -332,6 +332,11 @@ internal sealed class RadioLink : IDisposable
                     FlushDeferred(deferred);
                     continue;
                 }
+                if (ReferenceEquals(u, HciProxy.CreditReady))
+                {
+                    FlushDeferred(deferred);
+                    continue;
+                }
                 if (u.Internal && pipe == 0)
                 {
                     ExecuteOwnCommand(u);
@@ -452,7 +457,10 @@ internal sealed class RadioLink : IDisposable
         bool ended = false;
         if (pipe == 0)
         {
-            (status, got, result) = Control(u);
+            if (u.Data[0] == 0x20 && _hci.FilterStartupCommand(u.Data.AsSpan(8)))
+                got = u.Length;
+            else
+                (status, got, result) = Control(u);
             // Successful HCI commands are logged by the proxy.
             if (u.Data[0] != 0x20 || status != 0)
             {

@@ -7,6 +7,8 @@ namespace AirPodsUtility.Host.Ui;
 internal sealed partial class TrayApp
 {
     private NativeView? _main, _overlay;
+    private ulong _deviceHome;
+    private bool ViewingHome(ulong address) => address != 0 && address == _deviceHome && MainLive;
 
     private NativeView? Launch(string mode, Action<NativeView, PageMessage> receive)
     {
@@ -32,7 +34,8 @@ internal sealed partial class TrayApp
         else
         {
             DestroyMain();
-            _main = Launch("--main", OnMainMessage);
+            string theme = _prefs.Theme switch { "light" => "light", "dark" => "dark", _ => "system" };
+            _main = Launch("--main " + theme, OnMainMessage);
             _main?.Activate();
         }
     }
@@ -42,6 +45,7 @@ internal sealed partial class TrayApp
         _hotkeys.Pause(false);
         _main?.Close();
         _main = null;
+        _deviceHome = 0;
         if (!_prefs.Overlay) DestroyOverlay(); // Release the preview-only worker.
     }
 
@@ -51,22 +55,23 @@ internal sealed partial class TrayApp
         Utf8JsonWriter w = _writer.Begin("init");
         MessageWriter.WriteLocale(w, _locale);
         w.WriteStartArray("languages");
-        foreach (string code in _locales.PreferredLanguages())
+        foreach (string code in _locales.PreferredLanguages(_prefs.Language))
         {
             var file = _locales.Files[code];
             w.WriteStartObject();
             w.WriteString("code", code);
-            w.WriteString("originalName", file.OriginalName);
+            w.WriteString("originalName", file.OriginalName.Split('(', '（')[0].TrimEnd());
             w.WriteString("engName", file.EngName);
             w.WriteEndObject();
         }
         w.WriteEndArray();
-        w.WriteString("language", _prefs.Language == "system" ? "" : _prefs.Language);
+        w.WriteString("language", _prefs.Language == "system" ? "" : _locales.ResolveCode(_prefs.Language));
         w.WriteString("windowsLanguageName", NativeUi.NativeDisplayName(NativeUi.UserUiLanguage()));
         WritePrefs(w);
         w.WriteBoolean("startup", StartupRegistration.IsEnabled());
         w.WriteBoolean("hideTray", _prefs.HideTray);
         w.WriteBoolean("overlay", _prefs.Overlay);
+        w.WriteString("logLevel", _prefs.LogLevel);
         w.WriteBoolean("extraConnections", _prefs.ExtraConnections);
         w.WriteString("overlayPosition", _prefs.OverlayPosition);
         w.WriteBoolean("adapterUnsupported", _adapterUnsupported);
@@ -138,61 +143,100 @@ internal sealed partial class TrayApp
     // One banner, owned by the same state as the device list. Active can
     // still be waiting for audio after the Windows endpoint has appeared.
     private readonly Dictionary<ulong, (string Terminal, long Until)> _quietActions = new();
-    private void QuietAction(ulong id, string terminal) => _quietActions[id] = (terminal, NewDeadline());
+    private void QuietAction(ulong id, string terminal) => _quietActions[id] = (terminal, ConnectionCoordinator.NewDeadline());
 
     private bool InAppAction(ulong id)
     {
         if (!_quietActions.TryGetValue(id, out var action)) return false;
-        if (Remaining(action.Until) > 0) return true;
+        if (ConnectionCoordinator.Remaining(action.Until) > 0) return true;
         _quietActions.Remove(id);
         return false;
     }
 
     private ulong _connectingBanner;
+    // Keep the origin until the terminal event. The return cycle can be
+    // disarmed before its failure reaches the UI.
+    private bool _standbyBanner;
+    // An expired attempt may still have an ACL or an outstanding Windows
+    // audio check. Don't turn that same evidence into a fresh notification.
+    private ulong _failedConnecting;
+
+    private void FailConnecting(ulong address)
+    {
+        if (_connectingBanner != address || address == 0) return;
+        _failedConnecting = address;
+        EndConnecting(failed: true);
+    }
+
+    private void EndConnecting(bool failed)
+    {
+        ulong id = _connectingBanner;
+        bool standby = _standbyBanner;
+        _standbyBanner = false;
+        _connectingBanner = 0;
+        var w = _writer.Begin("endConnecting");
+        w.WriteString("id", Mac.Format(id));
+        if (failed && !_exiting && _prefs.Overlay && (standby || _prefs.ExtraConnections && !ViewingHome(id) && !InAppAction(id)))
+            w.WriteString("failure", _locale.Overlay("failed", "status.attachFailed").TrimEnd('…', '.'));
+        _overlay?.Post(_writer.End());
+    }
 
     private void SyncConnecting()
     {
         if (_exiting || !_prefs.Overlay) return;
+        if (_failedConnecting != 0 && (_failedConnecting == _renderAddress ||
+            !_devices.Any(d => d.Address == _failedConnecting && Conn(d, out _) is "connecting" or "reconnecting")))
+            _failedConnecting = 0;
         ulong next = 0;
-        if (_cycle is { State: MediaReturnCycle.Phase.Returning or MediaReturnCycle.Phase.Pausing } active)
+        if (_coordinator.ConnectingStandby is ulong active)
         {
-            if (active.Result.IsCompletedSuccessfully && active.Result.Result) return;
-            next = active.Address;
+            if (_coordinator.ReturnCompleted) return;
+            next = active;
         }
         else
         {
             foreach (ulong address in _connecting)
             {
-                if (address == _connectedAddress || _cancelled.Contains(address)) continue;
+                if (address == _renderAddress || _cancelled.Contains(address)) continue;
                 next = address;
                 if (next == _connectingBanner) break;
             }
             if (next == 0)
                 foreach (var device in _devices)
                 {
-                    if (device.Address == _connectedAddress || _cancelled.Contains(device.Address) ||
-                        Conn(device, out _) != "connecting") continue;
+                    if (device.Address == _renderAddress || device.Address == _failedConnecting ||
+                        _cancelled.Contains(device.Address)) continue;
+                    string state = Conn(device, out _);
+                    if (state != "connecting" && !(state == "reconnecting" && _connectingBanner == device.Address)) continue;
                     next = device.Address;
                     if (next == _connectingBanner) break;
                 }
         }
-        if (!_prefs.ExtraConnections || InAppAction(next)) next = 0;
+        bool standby = next != 0 && _coordinator.ConnectingStandby == next;
+        if (!standby && (_coordinator.IsPreparing(next) || !_prefs.ExtraConnections || InAppAction(next) || ViewingHome(next))) next = 0;
+        if (standby && next == _connectingBanner) _standbyBanner = true;
         if (next == _connectingBanner) return;
         if (next != 0)
-            ShowStatus(null, "connecting", Text("status.connecting"), target: next);
+        {
+            if (_failedConnecting == next) _failedConnecting = 0;
+            ShowStatus(null, "connecting", Text("status.connecting"), target: next, standbyReturn: standby);
+        }
         else
         {
-            var w = _writer.Begin("endConnecting");
-            w.WriteString("id", Mac.Format(_connectingBanner));
-            _connectingBanner = 0;
-            _overlay?.Post(_writer.End());
+            ulong id = _connectingBanner;
+            var device = _devices.FirstOrDefault(d => d.Address == id);
+            EndConnecting(!_cancelled.Contains(id) && id != _renderAddress &&
+                device is { Idle: not IdleReason.UserDisconnected } &&
+                Conn(device, out _) is "attachFailed" or "notConnected" or "elsewhere");
         }
     }
 
-    private void ShowStatus(AapSession? pair, string kind, string detail, int? percent = null, bool preview = false, ulong? target = null)
+    private void ShowStatus(AapSession? pair, string kind, string detail, int? percent = null, bool preview = false,
+        ulong? target = null, bool caseBattery = false, bool standbyReturn = false)
     {
         if (_exiting || (!preview && (!_prefs.Overlay || (pair == null && target == null)))) return;
-        if (!preview && kind is "connecting" or "connected" or "disconnected")
+        bool returnStatus = standbyReturn || (_standbyBanner && kind == "connected" && pair?.Address == _connectingBanner);
+        if (!preview && !returnStatus && kind is "connecting" or "connected" or "disconnected")
         {
             ulong source = pair?.Address ?? target.GetValueOrDefault();
             if (InAppAction(source))
@@ -202,20 +246,28 @@ internal sealed partial class TrayApp
             }
             if (!_prefs.ExtraConnections && kind != "connected") return;
         }
+        if (!preview && !returnStatus && ViewingHome(pair?.Address ?? target.GetValueOrDefault())) return;
         EnsureOverlay();
         if (_overlay == null) return;
         if (_connectingBanner != 0 && (preview || kind is "listening" or "lowBattery" or "charged")) return;
+        _standbyBanner = standbyReturn;
         _connectingBanner = kind == "connecting" ? target ?? 0 : 0;
         _takeBackPair = kind == "moved" ? pair?.Address ?? 0 : 0;
-        _takeBackUntil = Environment.TickCount64 + 9100;
+        ++_bannerSerial;
         Utf8JsonWriter w = _writer.Begin("status");
         w.WriteString("kind", kind);
+        w.WriteString("language", _locale.Code);
         if (preview) w.WriteBoolean("preview", true);
         ulong? address = pair?.Address ?? target ?? Selected();
         w.WriteString("id", address is ulong id ? Mac.Format(id) : "preview");
         w.WriteString("name", pair?.State.Name ?? (address is ulong device ? DeviceName(device) : "AirPods Pro"));
-        w.WriteString("detail", detail);
-        w.WriteString("art", address is ulong model && IsMax(model) ? "max" : "buds");
+        if (kind == "moved") w.WriteNumber("serial", _bannerSerial);
+        w.WriteString("detail", detail.TrimEnd('…', '.'));
+        var number = pair?.State.ModelNumber;
+        if (string.IsNullOrEmpty(number) && address is ulong model)
+            number = _devices.Find(d => d.Address == model)?.ModelNumber;
+        w.WriteString("art", Models.FromModelNumber(number)?.Name ?? "buds");
+        if (caseBattery) w.WriteBoolean("caseBattery", true);
         w.WriteString("theme", _prefs.Theme);
         w.WriteString("position", _prefs.OverlayPosition);
         if (percent is int pct) w.WriteNumber("pct", pct);
@@ -237,6 +289,8 @@ internal sealed partial class TrayApp
     {
         _listeningTimer.Stop();
         _connectingBanner = 0;
+        _standbyBanner = false;
+        _takeBackPair = 0;
         _overlay?.Close();
         _overlay = null;
     }

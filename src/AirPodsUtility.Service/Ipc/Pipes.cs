@@ -192,7 +192,7 @@ internal sealed class AapPipeServer(HciProxy hci)
                 }
                 else if (buffer[0] == Protocol.MediaReturn)
                 {
-                    if (n == 2) hci.SetMediaReturn(ch, buffer[1] == 1);
+                    if (n == 2 && buffer[1] <= 2) hci.SetMediaReturn(ch, buffer[1] == 1, buffer[1] == 2);
                 }
                 else if (buffer[0] == Protocol.PlaybackReply)
                 {
@@ -360,6 +360,25 @@ internal sealed class StatusPipeServer(Engine engine)
                 {
                     case Protocol.Retry:
                         engine.Retry();
+                        break;
+                    case Protocol.IncomingSetup:
+                        bool incoming = n == 10 && engine.TakeIncomingSetup(BinaryPrimitives.ReadUInt64LittleEndian(buffer.AsSpan(1)));
+                        lock (_lock) TrySend(pipe, [Protocol.IncomingSetup, incoming ? (byte)1 : (byte)0]);
+                        break;
+                    case Protocol.RepairRender:
+                        bool repaired = n == 17 && await engine.RepairRenderAsync(
+                            BinaryPrimitives.ReadUInt64LittleEndian(buffer.AsSpan(1)),
+                            BinaryPrimitives.ReadInt64LittleEndian(buffer.AsSpan(9)), stop).ConfigureAwait(false);
+                        lock (_lock) TrySend(pipe, [Protocol.RepairRender, repaired ? (byte)1 : (byte)0]);
+                        break;
+                    case Protocol.AudioLatency:
+                        bool applied = n == 10 && EldOutput.SetMode(BinaryPrimitives.ReadUInt64LittleEndian(buffer.AsSpan(1)), buffer[9]);
+                        lock (_lock) TrySend(pipe, [Protocol.AudioLatency, applied ? (byte)1 : (byte)0]);
+                        break;
+                    case Protocol.SetStartupGuard:
+                        bool saved = n == 10 && buffer[9] <= 1 &&
+                            DeviceIdentity.SetStartupGuard(BinaryPrimitives.ReadUInt64LittleEndian(buffer.AsSpan(1)), buffer[9] == 1);
+                        lock (_lock) TrySend(pipe, [Protocol.SetStartupGuard, saved ? (byte)1 : (byte)0]);
                         break;
                     case Protocol.SetSeamless:
                         bool ok = n == 10 && buffer[9] <= 1 &&

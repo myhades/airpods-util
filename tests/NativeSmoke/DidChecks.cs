@@ -5,8 +5,12 @@ internal static class DidChecks
 {
     private static void CheckRouting()
     {
-        if (!AirPodsUtility.Host.Core.Aap.RoutingScore(false).AsSpan().SequenceEqual(Convert.FromHexString("040004004400040002000302")) ||
-            AirPodsUtility.Host.Core.Aap.RoutingScore(true)[11] != 6 ||
+        if (!AirPodsUtility.Host.Core.Aap.SmartRoutingMode(true).AsSpan().SequenceEqual(Convert.FromHexString("0400040009002002000000")) ||
+            AirPodsUtility.Host.Core.Aap.SmartRoutingMode(false)[7] != 1 ||
+            !AirPodsUtility.Host.Core.Aap.RoutingScore(2, true).AsSpan().SequenceEqual(Convert.FromHexString("040004004400040002000308")) ||
+            AirPodsUtility.Host.Core.Aap.RoutingScore(6, true)[11] != 8) throw new Exception("SRDisable mode and score");
+        if (!AirPodsUtility.Host.Core.Aap.RoutingScore(2).AsSpan().SequenceEqual(Convert.FromHexString("040004004400040002000302")) ||
+            AirPodsUtility.Host.Core.Aap.RoutingScore(6)[11] != 6 ||
             !AirPodsUtility.Host.Core.Aap.NowPlaying(true, 0x6B34E00A).AsSpan().SequenceEqual(Convert.FromHexString("0400040044000E000300010100000AE0346B00000000")) ||
             AirPodsUtility.Host.Core.Aap.NowPlaying(false, 0)[10] != 2)
             throw new InvalidOperationException("Host priority and playback updates");
@@ -127,12 +131,32 @@ internal static class DidChecks
         solo.Observe(sole, true, false, 4);
         if (SmartRouting.ReadHosts(sole, pc) is { Incoming: true } or { Third: true } || solo.InterruptedBy(6) != 0)
             throw new InvalidOperationException("History is not an incoming source");
+        // 14:40:29. Windows was the live source with flag 03. Mac
+        // dropped first. iPhone was the sole joining device.
+        var replay = new AirPodsUtility.Host.Core.Handoff();
+        replay.Observe(report, false, true, 0);
+        replay.Observe(Convert.FromHexString("040004000E0006050403020102"), true, true, 1);
+        byte[] replacement = Convert.FromHexString("040004002E00010003112233445566001501020304050602032122232425260100");
+        replay.Observe(replacement, true, false, 2);
+        foreach (bool active in new[] { false, true })
+        {
+            var marker = SmartRouting.LossMarker(0x14, false, true, false, active, true,
+                SmartRouting.ReadHosts(replacement, pc).Incoming);
+            var outcome = replay.ClassifyLoss(marker, 874, true, true, true, active);
+            if (outcome.Destination != phone || outcome.RecoveryAfter.HasValue != active ||
+                replay.ClassifyLoss(marker, 874, false, true, true, active).Destination != 0 ||
+                replay.ClassifyLoss(marker, 2002, true, true, true, active).Destination != 0)
+                throw new InvalidOperationException("Live source with no LastPlayer flag");
+        }
+        replacement[24] = 1;
+        replay.Observe(replacement, true, false, 3);
+        if (replay.InterruptedBy(4) != 0) throw new Exception("Loss without ownership");
         CheckArbitration(pc, mac);
         byte[] swap = SmartRouting.TakeOver(mac);
         if (swap.Length != 112 || !swap.AsSpan().StartsWith(Convert.FromHexString("040004001000665544332211620001E5")) ||
             !swap.AsSpan().EndsWith(Convert.FromHexString("4B72656D6F746573636F7265A5")))
             throw new InvalidOperationException("Takeover frame");
-        foreach (byte[] packet in new[] { SmartRouting.Identity(pc, mac, 900), SmartRouting.Playback(pc, mac, true),
+        foreach (byte[] packet in new[] { SmartRouting.Identity(pc, mac, 900, false, 1), SmartRouting.Playback(pc, mac, true),
             SmartRouting.Playback(pc, mac, false) })
         {
             if (BinaryPrimitives.ReadUInt16LittleEndian(packet.AsSpan(12)) != packet.Length - 14 ||
@@ -157,6 +181,15 @@ internal static class DidChecks
             suspended.Accept(PlaybackIntent.Application, 200) || suspended.Accept(PlaybackIntent.Idle, 300) ||
             suspended.Accept(PlaybackIntent.SystemSound, 400) || !suspended.Accept(PlaybackIntent.Media, 500))
             throw new InvalidOperationException("Remote suspend requires a new playback edge");
+        var game = new PlaybackGate(waitForPause: true);
+        for (int i = 0; i < 250; ++i)
+        {
+            // Foreground changes alone do not constitute a fresh playback edge.
+            if (game.Accept(i % 2 == 0 ? PlaybackIntent.Fullscreen : PlaybackIntent.Application, i * 400))
+                throw new InvalidOperationException("Continuous game reclaimed a yielded route");
+        }
+        if (game.Accept(PlaybackIntent.Idle, 100000) || !game.Accept(PlaybackIntent.Fullscreen, 100400))
+            throw new InvalidOperationException("Silent game did not rearm on foreground playback");
         var bursts = new PlaybackGate();
         for (int i = 0; i < 30; i++)
             if (bursts.Accept(i % 6 == 5 ? PlaybackIntent.Idle : PlaybackIntent.Application, i * 250))
@@ -186,6 +219,19 @@ internal static class DidChecks
             !SmartRouting.AllowIncoming(100, 300) || SmartRouting.AllowIncoming(501, 301) ||
             SmartRouting.AllowIncoming(100, 100) || SmartRouting.AllowIncoming(301, 999))
             throw new InvalidOperationException("Smart Routing arbitration");
+        var member = new RoutingState(peer);
+        var host = new LinkRouting();
+        var hello = new SmartRouting.Relay(SmartRouting.Kind.Activity, 2, Result: 1);
+        if (member.AdmitActivity(hello with { Result = 0 }) ||
+            !member.AdmitActivity(hello) || member.AdmitActivity(hello) ||
+            !host.ObserveActivity(AirPodsUtility.Host.Core.Aap.RoutingScore(1), 100) ||
+            host.ObserveActivity(AirPodsUtility.Host.Core.Aap.RoutingScore(1), 3000) ||
+            host.ObserveActivity(AirPodsUtility.Host.Core.Aap.NowPlaying(true, 0), 4000))
+            throw new Exception("Activity lifetime");
+        Check(host.Identity(local, member, 5100, false), new(SmartRouting.Kind.Activity, 1, IdleSeconds: 5));
+        Check(SmartRouting.Identity(local, peer, 0, true, 6), new(SmartRouting.Kind.Activity, 6, Result: 1));
+        Check(SmartRouting.Identity(local, peer, 90, true, 1), new(SmartRouting.Kind.Activity, 1, Result: 1, IdleSeconds: 90));
+        Check(SmartRouting.Identity(local, peer, 0, true, 7, false), new(SmartRouting.Kind.Activity, 7));
         const uint high = 0x996D0002, low = 0x18A10001;
         Check(SmartRouting.Request(peer, high), new(SmartRouting.Kind.Request, 301, high),
             "E359617564696F526F7574696E6748696A61636B526571756573740151617564696F526F7574696E6753636F7265312D0155617564696F526F7574696E675265717565737449443302006D9900000000");
@@ -206,9 +252,161 @@ internal static class DidChecks
         Console.WriteLine("Passed captured arbitration dictionaries, host binding, references and truncation");
     }
 
+    private static async Task CheckOpenAsync()
+    {
+        ChannelOpen pending = new();
+        var wait = pending.WaitAsync(TimeSpan.FromMilliseconds(30), default);
+        await Task.Delay(70);
+        if (wait.IsCompleted) throw new InvalidOperationException("Unsent request timed out");
+        pending.MarkSent();
+        pending.Completion.SetResult(0);
+        if (await wait != 0 || !pending.Sent) throw new InvalidOperationException("Late request");
+        ChannelOpen lost = new();
+        wait = lost.WaitAsync(TimeSpan.Zero, default);
+        lost.Completion.SetResult(1167);
+        if (await wait != 1167) throw new InvalidOperationException("Lost before encryption");
+        using var gone = new CancellationTokenSource();
+        wait = new ChannelOpen().WaitAsync(TimeSpan.Zero, gone.Token);
+        gone.Cancel();
+        try { await wait; throw new InvalidOperationException("Client exited"); }
+        catch (OperationCanceledException) { }
+        ChannelOpen sent = new();
+        sent.MarkSent();
+        try { await sent.WaitAsync(TimeSpan.Zero, default); throw new InvalidOperationException("No response"); }
+        catch (TimeoutException) { }
+        Console.WriteLine("Passed channel activation, pending ACL loss, client exit and sent timeout");
+    }
+
+    private static void CheckRadioStartup()
+    {
+        const string off = "Observe:112233445566";
+        const ulong target = 0x112233445566;
+        if (!DeviceIdentity.ProtectStartup(target, "Apple:112233445566", 0) ||
+            !DeviceIdentity.ProtectStartup(target, off, 1) || DeviceIdentity.ProtectStartup(target, off, null) ||
+            DeviceIdentity.ProtectStartup(target, off, 0) || DeviceIdentity.ProtectStartup(target + 1, off, 1) ||
+            DeviceIdentity.ProtectStartup(target, null, 1)) throw new Exception("Startup policy isolation");
+        StartupPages sweep = new();
+        if (sweep.Skip(1, false, true, 0)) throw new InvalidOperationException("No startup");
+        sweep.Scan(true, 1);
+        if (sweep.Skip(2, false, false, 470)) throw new InvalidOperationException("Another headset");
+        sweep.Complete(2, 5594);
+        if (!sweep.Skip(1, false, true, 5595) || sweep.Skip(3, false, false, 5596))
+            throw new InvalidOperationException("Windows page sweep");
+        sweep.Complete(3, 10720);
+        if (!sweep.Skip(1, true, true, 10721) || sweep.Skip(1, false, true, 10741))
+            throw new InvalidOperationException("Name page / manual connection");
+        sweep.Scan(true, 11000);
+        if (sweep.Skip(1, false, true, 11001)) throw new InvalidOperationException("Scan mode update");
+        sweep.Scan(false, 11500);
+        sweep.Scan(true, 12000);
+        if (!sweep.Skip(1, false, true, 12201) || !sweep.Skip(1, true, true, 12210) ||
+            !sweep.Skip(1, false, true, 12220) || sweep.Skip(1, false, true, 15001))
+            throw new InvalidOperationException("Repeated startup page after name query");
+        sweep.Reset();
+        sweep.Scan(true, 13000);
+        if (!sweep.Skip(1, false, true, 14867) || sweep.Skip(1, false, true, 16001))
+            throw new InvalidOperationException("Delayed first direct page then manual retry");
+        sweep.Reset();
+        sweep.Scan(true, 0);
+        sweep.Scan(true, 2500);
+        if (sweep.ShouldObserve(3001) || sweep.Skip(1, false, true, 3001))
+            throw new InvalidOperationException("Scan mode update extended startup");
+        sweep.Reset();
+        sweep.Scan(true, 0);
+        if (!sweep.ShouldObserve(3000) || !sweep.Skip(1, false, true, 3000))
+            throw new InvalidOperationException("Startup boundary");
+        sweep.Reset();
+        // 02:32:05: another host's name lookup serialized a repeated audio page.
+        foreach (bool suppressed in new[] { false, true })
+        foreach (byte status in new byte[] { 0, 4 })
+        {
+            sweep.Reset();
+            sweep.Scan(true, 0);
+            if (suppressed) sweep.Skip(1, false, true, 225);
+            if (sweep.Skip(2, true, false, 232)) throw new Exception("Blocked unrelated lookup");
+            sweep.CompleteName(3, 5320, 4);
+            if (sweep.ShouldObserve(5321)) throw new Exception("Wrong name peer");
+            sweep.CompleteName(2, 5359, status);
+            if (sweep.Skip(1, false, true, 5360) != (suppressed && status == 4) ||
+                sweep.Skip(1, false, true, 5380)) throw new Exception("Name timeout sweep");
+        }
+        sweep.Reset();
+        // Boot trace: first unrelated page at +1867 ms, timeout at +6990 ms.
+        sweep.Scan(true, 0);
+        if (!sweep.ShouldObserve(1867) || sweep.Skip(2, false, false, 1867))
+            throw new InvalidOperationException("Late first peer must pass");
+        sweep.Complete(2, 6990, 0x04);
+        if (!sweep.Skip(1, false, true, 6990) || sweep.Skip(1, false, true, 7011))
+            throw new InvalidOperationException("Delayed sweep then manual retry");
+        foreach (byte status in new byte[] { 0, 0x04, 0x08 })
+        {
+            sweep.Reset();
+            sweep.Scan(true, 0);
+            sweep.Skip(2, false, false, 1867);
+            sweep.Complete(2, 6990, status);
+            if (sweep.Skip(1, false, true, status == 0x04 ? 7100 : 6990))
+                throw new InvalidOperationException("Unrelated late connection");
+        }
+        sweep.Reset();
+        sweep.Scan(true, 15000);
+        sweep.End();
+        if (sweep.Skip(1, false, true, 15020)) throw new InvalidOperationException("Incoming connection");
+        byte[] echo = new byte[46];
+        echo[0] = 44; echo[2] = 1; echo[4] = 5; echo[6] = 0x40; echo[10] = 0x19; echo[12] = 0x18;
+        if (DeviceIdentity.FastConnectEcho(8, echo) != ((ushort)0x40, 0x180019u) ||
+            DeviceIdentity.FastConnectEcho(9, echo) != null) throw new InvalidOperationException("Echo shape");
+        var events = new List<string>();
+        var monitor = DeviceIdentity.Select(0x112233445566, "Observe:112233445566", events.Add)!;
+        monitor.Signal(false, 8, 7, echo);
+        monitor.Signal(true, 8, 7, echo);
+        monitor.Signal(true, 9, 7, echo);
+        if (!events[^1].Contains("requestShape=True validReply=False"))
+            throw new InvalidOperationException("Request echoed without negotiation");
+        echo[2] = 2;
+        monitor.Signal(true, 9, 7, echo.AsSpan(2, 42));
+        if (!events[^1].Contains("matched=False")) throw new InvalidOperationException("Consumed probe reused");
+        monitor.Signal(false, 9, 8, echo.AsSpan(2, 42));
+        if (!events[^1].Contains("matched=False")) throw new InvalidOperationException("Wrong signaling id");
+        monitor.Signal(false, 9, 7, echo.AsSpan(2, 42));
+        if (!events[^1].Contains("matched=True common=00180019"))
+            throw new InvalidOperationException("Crossed IDs lost direction");
+        if (DeviceIdentity.FastConnectEcho(9, echo.AsSpan(2, 42)) == null)
+            throw new InvalidOperationException("Response");
+        for (int i = 0; i < 42; ++i)
+            if (DeviceIdentity.FastConnectEcho(9, echo.AsSpan(2, i)) != null || DeviceIdentity.FastConnectEcho(8, echo.AsSpan(0, i)) != null)
+                throw new InvalidOperationException("Truncated echo");
+        byte[] response = [46, 0, 1, 0, 9, 7, 42, 0, .. echo.AsSpan(2, 42)];
+        echo[2] = 1;
+        byte[] probe = [50, 0, 1, 0, 8, 7, 46, 0, .. echo];
+        for (int split = 4; split <= probe.Length; split++)
+        {
+            events.Clear();
+            monitor.EchoStart(false, probe.AsSpan(0, split));
+            for (int i = split; i < probe.Length; i++)
+                monitor.EchoContinue(false, probe.AsSpan(i, 1));
+            monitor.EchoStart(true, response.AsSpan(0, 16));
+            monitor.EchoContinue(true, response.AsSpan(16));
+            if (events.Count != 2 || !events[1].Contains("matched=True common=00180019"))
+                throw new InvalidOperationException($"Echo split at {split}");
+        }
+        events.Clear();
+        monitor.EchoStart(false, probe.AsSpan(0, 16));
+        monitor.EchoStart(false, [0, 0, 0x40, 0]);
+        monitor.EchoContinue(false, probe.AsSpan(16));
+        if (events.Count != 0) throw new InvalidOperationException("Stale partial Echo");
+        // A regular command and echo sharing a signaling PDU.
+        monitor.EchoStart(true, [54, 0, 1, 0, 8, 6, 0, 0, .. probe.AsSpan(4)]);
+        monitor.EchoStart(false, response);
+        if (events.Count != 2 || !events[1].Contains("matched=True"))
+            throw new InvalidOperationException("Compound Echo");
+        Console.WriteLine("Passed Windows startup page sweep and FastConnect echo observations");
+    }
+
     internal static void Run()
     {
         CheckRouting();
+        CheckRadioStartup();
+        CheckOpenAsync().GetAwaiter().GetResult();
         const ulong peer = 0x112233445566;
         const string apple = "Apple:112233445566";
         if (DeviceIdentity.ModeFor(peer, apple, false) != "Observe:112233445566" ||
@@ -236,6 +434,42 @@ internal static class DidChecks
             if (!trace.Contains("ATT accepted") || trace.Count(t => t.Contains("opcode")) != 2 ||
                 !trace[^1].StartsWith("ATT closed")) throw new InvalidOperationException("ATT tracking");
         }
+        {
+            var trace = new List<string>();
+            var observe = DeviceIdentity.Select(peer, "Observe:112233445566", trace.Add)!;
+            observe.Signal(false, 2, 1, [1, 0, 0x40, 0]);
+            observe.Signal(true, 3, 1, [0x43, 0, 0x40, 0, 0, 0, 0, 0]);
+            observe.Request(0x43, [6, 0, 2, 0, 9, 0x35, 3, 0x19, 0x18, 1]);
+            observe.Signal(false, 2, 2, [31, 0, 0x41, 0]);
+            observe.Signal(true, 3, 3, [0, 0, 0x41, 0, 2, 0, 0, 0]);
+            observe.Signal(true, 3, 2, [0, 0, 0x41, 0, 2, 0, 0, 0]);
+            observe.ObserveAtt(true, 0x41, [1, 0]);
+            if (observe.KeepHandsFreeControl || !trace.Any(t => t.EndsWith("uuid=0x1801")) ||
+                trace.Count(t => t == "ATT refused, result 2") != 1 || trace.Any(t => t.Contains("opcode")))
+                throw new InvalidOperationException("Passive SDP and ATT observation");
+        }
+        foreach (bool peerFirst in new[] { true, false })
+        {
+            var att = new ClassicAtt(0x7F42, 0x0509);
+            if (att.Receive([0x1D, 1, 0]) != null || att.ConfigurePeer([1, 2, 47, 0]) ||
+                att.ConfigurePeer([1, 2, 48]) || att.ConfigurePeer([4, 9, 3, 0, 0, 0, 0, 0, 0, 0, 0]) ||
+                !att.ConfigurePeer([1, 2, 0xA0, 2]) || att.Configured(peerFirst) != null ||
+                att.Configured(!peerFirst) is not [16, 1, 0, 255, 255, 0, 40] ||
+                att.Configured(peerFirst) != null)
+                throw new InvalidOperationException("Classic ATT configuration");
+            if (att.Receive([17, 6, 1, 0, 43, 0, 1, 24]) is not [16, 44, 0, 255, 255, 0, 40] ||
+                att.Receive([0x1D, 2, 0]) is not [0x1E] ||
+                att.Receive([0x52, 1, 0]) != null || att.Receive([18, 1, 0]) is not [1, 18, 0, 0, 6] ||
+                att.Receive([16, 1, 0, 255, 255, 0, 40]) is not [1, 16, 1, 0, 10] ||
+                att.Receive([17, 6, 44, 0, 87, 0, 1, 24]) is not [16, 88, 0, 255, 255, 0, 40])
+                throw new InvalidOperationException("Classic ATT service ranges and response direction");
+            if (att.Receive(peerFirst ? [1, 16, 88, 0, 10] : [17, 6, 44, 0, 87, 0, 1, 24]) != null ||
+                att.Receive([17, 6, 88, 0, 99, 0, 1, 24]) != null)
+                throw new InvalidOperationException("Classic ATT must stop on error or stale range");
+            att.Closing = true;
+            if (att.Receive([0x1D, 1, 0]) != null) throw new InvalidOperationException("Closed ATT");
+        }
+        Console.WriteLine("Passed classic ATT negotiation, discovery, malformed ranges and shutdown");
         var battery = new HandsFreeAg();
         if (battery.Feed("AT+IPHONEACCEV=1,1,8"u8, true).Count != 0 || !battery.PendingBattery ||
             battery.Feed("3"u8, true).Count != 0 || !battery.PendingBattery ||

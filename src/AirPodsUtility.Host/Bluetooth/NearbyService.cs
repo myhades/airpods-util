@@ -33,7 +33,6 @@ public sealed class NearbyService : IDisposable
     private const short LostRssi = -127;
     private const long MissLogIntervalMs = 10_000;
     private const int MaxResolvedAddresses = 256;
-    private static readonly TimeSpan ConnectTimeout = TimeSpan.FromSeconds(10);
 
     private readonly ConnectionManager _connections;
     // _scanLock is never taken while holding _lock: apu_ble_stop waits for running callbacks, which take _lock.
@@ -45,7 +44,11 @@ public sealed class NearbyService : IDisposable
     private readonly Dictionary<ulong, Pair?> _resolved = [];
     private readonly System.Threading.Timer _expiry;
     private GCHandle _self;
-    private nint _radioNotify;
+    private nint _radioNotify, _service, _subscription;
+    private volatile bool _scanStopped = true;
+    private int _scanId;
+    private long _scanStart;
+    private int _receivedAdvert;
     private bool _expiryArmed;
     private bool _disposed;
     private int _generation;
@@ -79,6 +82,41 @@ public sealed class NearbyService : IDisposable
     /// the BLE thread on the edge only; handlers must not block. Not raised for single-battery models (no case signal).
     /// </summary>
     public event Action<ulong>? CaseOpened;
+    internal event Action<ulong, object>? PreparationOffered;
+    internal void ManualDisconnect(ulong address)
+    {
+        lock (_lock)
+            if (_pairs.TryGetValue(address, out var pair)) pair.Cycle.ManualDisconnect();
+    }
+
+    private bool? _sessionActive;
+    private bool _inputActive;
+    internal void SessionActivity(byte score)
+    {
+        bool active = score >= 6;
+        Log.Info("nearby", $"Host activity score={score}");
+        if (_connections.Session is { State.Status: SessionStatus.Ready } session)
+            session.Routing.PublishPresence();
+        lock (_lock)
+        {
+            if (_disposed) return;
+            bool resumed = active && !_inputActive && _sessionActive.HasValue;
+            bool available = score != 1;
+            if (_sessionActive == available && active == _inputActive) return;
+            _inputActive = active;
+            _sessionActive = available;
+            foreach (var pair in _pairs.Values)
+                pair.Cycle.Activity(resumed && pair.Present && !pair.LinkUp);
+            Log.Info("nearby", $"session active={active}, resumed={resumed}");
+        }
+    }
+
+    internal bool StillOpen(ulong address, object opportunity)
+    {
+        lock (_lock)
+            return !_disposed && _pairs.TryGetValue(address, out var pair) && pair.Present &&
+                !pair.LinkUp && pair.Cycle.Opportunity == opportunity;
+    }
     internal event Action<ulong, PodBatteries>? BatteryChanged;
 
     /// <summary>
@@ -110,16 +148,27 @@ public sealed class NearbyService : IDisposable
         _connections.DevicesChanged += Refresh;
         Refresh();
         // A radio that is switched back on (or plugged in) re-arrives as an interface; the helper's watcher has stopped by then.
+        // Observe the broker, never start or stop it. A radio may stay
+        // present while the Windows BLE subscription has been lost.
+        nint manager = NearbyNative.OpenManager(0, 0, 1); // SC_MANAGER_CONNECT
+        if (manager != 0)
+        {
+            _service = NearbyNative.OpenService(manager, "bthserv", 4); // SERVICE_QUERY_STATUS
+            NearbyNative.CloseServiceHandle(manager);
+            if (_service != 0 && NearbyNative.SubscribeServiceChangeNotifications(
+                _service, 2, &OnBrokerChange, GCHandle.ToIntPtr(_self), out var sub) == 0)
+                _subscription = sub;
+        }
+        if (_subscription == 0) Log.Warn("nearby", "Bluetooth service notification unavailable");
         _radioNotify = Native.RegisterInterfaceNotification(Native.RadioInterface, GCHandle.ToIntPtr(_self), &OnRadioNotify);
-        RestartScan();
+        RestartScan("startup");
     }
 
-    /// <summary>
-    /// An explicit Connect or Retry asks Windows for playback before switching the session to this pair.
-    /// </summary>
-    public async Task<bool> ConnectAsync(ulong address, CancellationToken ct)
+    // Own the offer and its cancellation only. All entry points use the
+    // coordinator's same link, render and control-session sequence.
+    internal async Task<bool> AcceptAsync(ulong address, Func<CancellationToken, Task<bool>> connect, CancellationToken ct)
     {
-        var link = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
         Pair? pair;
         lock (_lock)
         {
@@ -128,12 +177,7 @@ public sealed class NearbyService : IDisposable
                 Log.Info("nearby", $"connect {Mac.Format(address)}: ignored, offer state={pair?.Offer?.State.ToString() ?? "none"}");
                 return false;
             }
-            pair.Link = link;
-            // SetLinkUp completes the wait only when the link comes up; a Retry after a failed attach finds it up already.
-            if (pair.LinkUp)
-            {
-                link.TrySetResult();
-            }
+            pair.Attempt = attempt;
             pair.Offer = offer with { State = OfferState.Connecting };
             Log.Info("nearby", $"connect {Mac.Format(address)}: offer {offer.State} -> Connecting, linkUp={pair.LinkUp}");
             Publish();
@@ -142,23 +186,7 @@ public sealed class NearbyService : IDisposable
         OfferState result = OfferState.Failed;
         try
         {
-            if (!await _connections.Playback.EnsureAsync(address, _connections.IsLinkUp(address), ct).ConfigureAwait(false))
-                throw new TimeoutException();
-            long deadline = Environment.TickCount64 + (long)ConnectTimeout.TotalMilliseconds;
-            await link.Task.WaitAsync(Remaining(deadline), ct).ConfigureAwait(false);
-            ct.ThrowIfCancellationRequested();
-            Log.Info("nearby", $"connect {Mac.Format(address)}: link up, attaching");
-            bool attached = await _connections.ConnectAsync(address).WaitAsync(ct).ConfigureAwait(false)
-                || await WaitForAttachAsync(address, deadline, ct).ConfigureAwait(false);
-            Log.Info("nearby", $"connect {Mac.Format(address)}: attached={attached}");
-            if (attached && await _connections.Playback.ReadAsync(address, ct).ConfigureAwait(false) == true)
-            {
-                result = OfferState.Connected;
-            }
-        }
-        catch (TimeoutException)
-        {
-            Log.Info("nearby", $"connect {Mac.Format(address)}: audio or link timeout");
+            if (await connect(attempt.Token).ConfigureAwait(false)) result = OfferState.Connected;
         }
         catch (OperationCanceledException)
         {
@@ -173,10 +201,10 @@ public sealed class NearbyService : IDisposable
         bool changed;
         lock (_lock)
         {
-            changed = pair.Link == link && pair.Offer is not null;
+            changed = pair.Attempt == attempt && pair.Offer is not null;
             if (changed)
             {
-                pair.Link = null;
+                pair.Attempt = null;
                 pair.Offer = pair.Offer! with { State = result };
                 Publish();
             }
@@ -189,38 +217,6 @@ public sealed class NearbyService : IDisposable
         return result == OfferState.Connected;
     }
 
-    private static TimeSpan Remaining(long deadline) => TimeSpan.FromMilliseconds(Math.Max(0, deadline - Environment.TickCount64));
-
-    // ConnectAsync failed but its retry series (or the link-up attach) may still attach the pair within the budget.
-    private async Task<bool> WaitForAttachAsync(ulong address, long deadline, CancellationToken ct)
-    {
-        var attached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        void OnAttached(AapSession session)
-        {
-            if (session.Address == address)
-            {
-                attached.TrySetResult();
-            }
-        }
-        _connections.Attached += OnAttached;
-        try
-        {
-            if (_connections.Session?.Address != address)
-            {
-                await attached.Task.WaitAsync(Remaining(deadline), ct).ConfigureAwait(false);
-            }
-            return true;
-        }
-        catch (TimeoutException)
-        {
-            return false;
-        }
-        finally
-        {
-            _connections.Attached -= OnAttached;
-        }
-    }
-
     /// <summary>Stops waiting for every connect in progress; those offers go back to <see cref="OfferState.Offer"/>.</summary>
     public void CancelConnect()
     {
@@ -229,7 +225,7 @@ public sealed class NearbyService : IDisposable
         {
             foreach (Pair pair in _pairs.Values)
             {
-                if (pair.Link is not null && pair.Offer is { } offer)
+                if (pair.Attempt is not null && pair.Offer is { } offer)
                 {
                     pair.CancelConnect();
                     pair.Offer = offer with { State = OfferState.Offer };
@@ -274,6 +270,8 @@ public sealed class NearbyService : IDisposable
         Log.Info("nearby", "dispose");
         _connections.LinkChanged -= OnLinkChanged;
         _connections.DevicesChanged -= Refresh;
+        if (_subscription != 0) NearbyNative.UnsubscribeServiceChangeNotifications(_subscription);
+        if (_service != 0) NearbyNative.CloseServiceHandle(_service);
         if (_radioNotify != 0)
         {
             Native.CM_Unregister_Notification(_radioNotify);
@@ -308,8 +306,16 @@ public sealed class NearbyService : IDisposable
         // payload: not an advert.
         try
         {
+            if (data == null && length == 0 && GCHandle.FromIntPtr(context).Target is NearbyService owner)
+            {
+                owner._scanStopped = true;
+                Log.Warn("nearby", $"BLE watcher stopped, status={addressType}, BluetoothError={rssi}, scan={owner._scanId}, elapsed={Environment.TickCount64 - owner._scanStart}ms, received={owner._receivedAdvert != 0}");
+                return;
+            }
             if (rssi != LostRssi && GCHandle.FromIntPtr(context).Target is NearbyService self)
             {
+                if (Volatile.Read(ref self._receivedAdvert) == 0 && Interlocked.Exchange(ref self._receivedAdvert, 1) == 0)
+                    Log.Info("nearby", $"BLE first filtered advert before pair matching, scan={self._scanId}, elapsed={Environment.TickCount64 - self._scanStart}ms");
                 self.HandleAdvert(address, addressType, new ReadOnlySpan<byte>(data, (int)length));
             }
         }
@@ -325,14 +331,23 @@ public sealed class NearbyService : IDisposable
     {
         if (action == Native.CmNotifyActionInterfaceArrival && GCHandle.FromIntPtr(context).Target is NearbyService self)
         {
-            ThreadPool.QueueUserWorkItem(static s => s.RestartScan(), self, preferLocal: false);
+            ThreadPool.QueueUserWorkItem(static s => s.RestartScan("radio arrival"), self, preferLocal: false);
         }
         return 0;
     }
 
-    // The helper's watcher stops silently when it aborts (e.g. radio off); stop + start revives it.
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static void OnBrokerChange(uint change, nint context)
+    {
+        if (GCHandle.FromIntPtr(context).Target is not NearbyService self) return;
+        if ((change & 1) != 0) self._scanStopped = true; // SERVICE_NOTIFY_STOPPED
+        if ((change & 8) != 0 && self._scanStopped) // SERVICE_NOTIFY_RUNNING
+            ThreadPool.QueueUserWorkItem(static s => s.RestartScan("broker running"), self, preferLocal: false);
+    }
+
+    // Start can succeed before Windows asynchronously aborts the scan.
     // A failed start (no radio) is retried on the next radio arrival or link-up.
-    private unsafe void RestartScan()
+    private unsafe void RestartScan(string reason)
     {
         lock (_scanLock)
         {
@@ -341,8 +356,15 @@ public sealed class NearbyService : IDisposable
                 return;
             }
             NearbyNative.apu_ble_stop();
+            lock (_lock)
+                foreach (var pair in _pairs.Values) pair.Cycle.Reset();
+            _scanStopped = false;
+            _scanId++;
+            _receivedAdvert = 0;
+            _scanStart = Environment.TickCount64;
             int hr = NearbyNative.apu_ble_start(&OnAdvert, GCHandle.ToIntPtr(_self));
-            Log.Info("nearby", $"BLE watcher restarted, hr=0x{hr:X8}");
+            if (hr < 0) _scanStopped = true;
+            Log.Info("nearby", $"BLE watcher requested, hr=0x{hr:X8}, scan={_scanId}, reason={reason}");
         }
     }
 
@@ -355,6 +377,8 @@ public sealed class NearbyService : IDisposable
         bool changed;
         bool nearbyChanged;
         ulong caseOpened = 0;
+        ulong prepare = 0;
+        object? opportunity = null;
         ulong batteryAddress = 0;
         PodBatteries report = default;
         lock (_lock)
@@ -376,7 +400,7 @@ public sealed class NearbyService : IDisposable
             // The resolved address never expires and bytes 5-8 are clear: an advert counts only when its encrypted
             // levels confirm the clear ones, so a captured advert with flipped bits does nothing.
             AirPodsModel model = pair.Offer?.Model ?? Models.FromProximityId(Proximity.ModelId(data)) ?? Models.FromModelNumber(pair.ModelNumber) ?? Models.Unknown;
-            if (Proximity.ReadBatteries(data, pair.EncCipher, model.SingleBattery, pair.Offer?.Batteries ?? default) is not { } batteries)
+            if (Proximity.ReadBatteries(data, pair.EncCipher, model.SingleBattery, pair.Offer?.Batteries ?? default, out byte? stream, out byte? scores) is not { } batteries)
             {
                 CountAndLog(ref _drops, ref _dropWindowStart, "dropped (encrypted levels do not confirm the clear ones)");
                 return;
@@ -384,7 +408,15 @@ public sealed class NearbyService : IDisposable
             bool wasNearby = pair.Nearby;
             bool wasOpen = pair.LidOpen;
             bool wasBudInCase = pair.BudInCase;
+            bool streamChanged = pair.Stream != stream || pair.Scores != scores;
+            pair.Scores = scores;
+            pair.Stream = stream;
             changed = Update(pair, data, model, batteries);
+            opportunity = pair.Cycle.Observe(pair.LidOpen, Proximity.AreBothInCase(data), pair.LinkUp, stream,
+                worn: (data[5] & 0x0A) == 0x0A && !pair.BudInCase, active: _sessionActive != false, scores: scores);
+            if (opportunity != null) prepare = pair.Address;
+            if (streamChanged || opportunity != null)
+                Log.Info("nearby", $"{Mac.Format(pair.Address)}: sources={stream >> 2}, audio={stream & 3}, scores={scores:X2}, prepare={opportunity != null}");
             // Reuse verified advertisements even when a closed lid hides the connection offer.
             if (!pair.LinkUp && pair.LastBattery != batteries)
             {
@@ -403,6 +435,7 @@ public sealed class NearbyService : IDisposable
             }
         }
         Raise(changed, nearbyChanged);
+        if (opportunity != null) PreparationOffered?.Invoke(prepare, opportunity);
         if (batteryAddress != 0) BatteryChanged?.Invoke(batteryAddress, report);
         if (caseOpened != 0)
         {
@@ -513,6 +546,7 @@ public sealed class NearbyService : IDisposable
                 }
                 nearbyChanged |= pair.Nearby;
                 pair.Present = false;
+                pair.Cycle.LostSight();
                 pair.LidOpen = false;
                 Log.Info("nearby", $"{Mac.Format(pair.Address)} gone (no adverts for 45 s), offer={pair.Offer?.State.ToString() ?? "none"}");
                 if (pair.Offer is { State: OfferState.Offer or OfferState.Failed })
@@ -553,10 +587,10 @@ public sealed class NearbyService : IDisposable
             }
         }
         Raise(changed, nearbyChanged);
-        // No radio-state event exists in Core; a link coming up also means the radio is on.
-        if (up)
+        // Keep a healthy watcher across ACL transitions.
+        if (up && _scanStopped)
         {
-            ThreadPool.QueueUserWorkItem(static s => s.RestartScan(), this, preferLocal: false);
+            ThreadPool.QueueUserWorkItem(static s => s.RestartScan("link up"), this, preferLocal: false);
         }
     }
 
@@ -565,14 +599,15 @@ public sealed class NearbyService : IDisposable
     {
         if (pair.LinkUp != up)
         {
-            Log.Info("nearby", $"{Mac.Format(pair.Address)} link {(up ? "up" : "down")}, connect waiting={pair.Link is not null}, offer={pair.Offer?.State.ToString() ?? "none"}");
+            Log.Info("nearby", $"{Mac.Format(pair.Address)} link {(up ? "up" : "down")}, connect waiting={pair.Attempt is not null}, offer={pair.Offer?.State.ToString() ?? "none"}");
         }
+        // Refresh can repeat an unchanged link while the case is already closed.
+        if (up && !pair.LinkUp) pair.Cycle.Linked();
         pair.LinkUp = up;
         if (!up)
         {
             return false;
         }
-        pair.Link?.TrySetResult();
         if (pair.Offer is { State: OfferState.Offer or OfferState.Failed } offer)
         {
             Log.Info("nearby", $"offer {Mac.Format(pair.Address)} removed: link up (was {offer.State})");
@@ -708,9 +743,11 @@ public sealed class NearbyService : IDisposable
         public int Generation { get; set; }
         public NearbyOffer? Offer { get; set; }
         public PodBatteries LastBattery { get; set; }
-        public bool Nearby => Present && !LinkUp && !InClosedCase;
-        /// <summary>Completed when the link comes up during a connect; cancelled to abandon the connect.</summary>
-        public TaskCompletionSource? Link { get; set; }
+        public byte? Stream { get; set; }
+        public byte? Scores { get; set; }
+        public CaseCycle Cycle { get; } = new();
+        public bool Nearby => Present && !LinkUp && !InClosedCase && Stream != 0;
+        public CancellationTokenSource? Attempt { get; set; }
 
         /// <summary>False when <paramref name="keys"/> is the instance already in use (SettingsStore replaces it on change).</summary>
         public bool SetKeys(ProximityKeys keys)
@@ -720,6 +757,7 @@ public sealed class NearbyService : IDisposable
                 return false;
             }
             Dispose();
+            Cycle.Reset();
             _keys = keys;
             IrkCipher = Proximity.CreateIrkCipher(keys.Irk);
             EncCipher = Proximity.CreateCipher(keys.EncKey);
@@ -728,8 +766,8 @@ public sealed class NearbyService : IDisposable
 
         public void CancelConnect()
         {
-            Link?.TrySetCanceled();
-            Link = null;
+            Attempt?.Cancel();
+            Attempt = null;
         }
 
         public void Dispose()

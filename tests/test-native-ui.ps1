@@ -1,4 +1,4 @@
-param([string]$Path = "$PSScriptRoot\..\.build\airpods-util\native-ui")
+param([string]$Path = "$PSScriptRoot\..\.build\airpods-utility\native-ui")
 $ErrorActionPreference = 'Stop'
 $folder = [IO.Directory]::CreateDirectory("$PSScriptRoot\..\.build\captures").FullName
 $exe = (Resolve-Path "$Path\AirPodsUtility.exe").Path
@@ -33,7 +33,7 @@ function Assert-Reply($expected) {
     if ($expected -eq "setHotkey" -and ($reply.name -ne "connection:1234567890AB.toggle" -or $reply.value.vk -ne 75 -or $reply.value.mods -ne 3)) {
         throw "Unexpected shortcut: $($read.Result)"
     }
-    if ($expected -eq "device") { Write-Output "Verified device navigation, battery settings and switch identity" }
+    if ($expected -eq "device") { Write-Output "Verified device navigation, fixed header and viewport, cycle checkbox reuse, battery settings and switch identity" }
     if ($expected -eq "setExtraConnections" -and $reply.value -ne $false) { throw $read.Result }
     if ($expected -eq "layout") {
         if ([Math]::Abs($reply.left) -gt 1 -or [Math]::Abs($reply.width) -gt 1) { throw "Misaligned picker: $($read.Result)" }
@@ -55,7 +55,7 @@ $device = @{id="1234567890AB";name="Alex’s AirPods Pro";art="pro";conn="connec
     caps=@("adaptive","listeningMode","heartRate","micSide","earDetection","toneVolume","conversationAwareness",
         "allowOff","oneBudAnc","personalizedVolume","pressSpeed","holdDuration")
     saved=@{earDetection=$true;micSide="automatic";listeningMode="transparency";toneVolume=32};host=@{micMode="standard";duckPercent=40};stemModes=@("transparency","noiseCancellation")}
-$state = @{ready=$true;battery=$battery;listeningMode="adaptive";earDetection=$true;heartRate="off";toneVolume=40;
+$state = @{ready=$true;eq=@{enabled=$true;low=35;mid=50;high=65};battery=$battery;listeningMode="adaptive";earDetection=$true;heartRate="off";toneVolume=40;
     allowOff=$true;oneBudAnc=$false;conversationAwareness=$true;personalizedVolume=$true;pressSpeed="default";holdDuration="default";micSide="automatic"}
 $en = (Get-Content "$PSScriptRoot/../src/AirPodsUtility.Host/Assets/locales/en-US.json" -Raw | ConvertFrom-Json -AsHashtable).labels
 $init = @{type="init";theme="dark";labels=$en;lang="en-US";devices=@($device);attached=$device.id;state=$state;hideTray=$true;overlay=$true
@@ -85,13 +85,23 @@ foreach ($mode in @("main","notification","playback")) {
                 Send-Frame @{type="preview";testReadings=$true;count=2}
                 Assert-Reply "readings"
                 Send-Frame @{type="battery";battery=@{left=@{pct=69;charging=$true};right=@{pct=67;charging=$true};case=@{pct=60}}}
-                Send-Frame @{type="preview";page="Devices";expanded=$false}
+                Send-Frame @{type="preview";page="Device";expanded=$false}
                 Save-View "headphones-batteries"
                 Send-Frame @{type="preview";testReadings=$true;count=2}
                 Assert-Reply "readings"
+                Send-Frame @{type="preview";section="Audio & Routing"}
+                Save-View "audio-batteries"
+                Send-Frame @{type="preview";testReadings=$true;count=2}
+                Assert-Reply "readings"
+                Send-Frame @{type="preview";section="Equalizer"}
+                Save-View "equalizer-batteries"
                 Send-Frame @{type="battery";battery=@{left=@{pct=16};right=@{pct=76}}}
                 Send-Frame @{type="preview";testReadings=$true;count=2}
                 Assert-Reply "readings"
+                1..2 | ForEach-Object {
+                    Send-Frame @{type="preview";goBack=$true}
+                    Start-Sleep -Milliseconds 320
+                }
                 foreach ($difference in 10,11) {
                     Send-Frame @{type="battery";battery=@{left=@{pct=60};right=@{pct=(60+$difference)}}}
                     Send-Frame @{type="preview";testReadings=$true;count=([int]($difference -gt 10)+1)}
@@ -104,9 +114,9 @@ foreach ($mode in @("main","notification","playback")) {
                 Send-Frame @{type="ear";ear=@{left="inEar";right="inEar"}}
                 Send-Frame @{type="preview";testReadings=$true;count=2}
                 Assert-Reply "readings"
-                foreach ($page in @("Devices","Hotkeys","Settings")) {
+                foreach ($page in @("Device","Hotkeys","Settings")) {
                     Send-Frame @{type="preview";page=$page;expanded=$true}
-                    if ($page -ne "Devices") {
+                    if ($page -ne "Device") {
                         Send-Frame @{type="preview";checkPage=$true}
                         $before = Assert-Reply "page"
                         if ($before.notice -or $before.timer) { throw "Previous notice leaked onto $page" }
@@ -116,7 +126,7 @@ foreach ($mode in @("main","notification","playback")) {
                         if ($after.notice -or $after.timer) { throw "Warning displayed on $page" }
                     }
                     Save-View "$page-details"
-                    if ($page -eq "Devices") {
+                    if ($page -eq "Device") {
                         Send-Frame @{type="toast";toast="noResponse";device=$device.id}
                         Send-Frame @{type="preview";checkPage=$true}
                         $shown = Assert-Reply "page"
@@ -168,19 +178,19 @@ foreach ($mode in @("main","notification","playback")) {
                         Assert-Reply "layout"
                     }
                 }
-                foreach ($page in "Settings", "Hotkeys", "Devices") {
+                foreach ($page in "Settings", "Hotkeys", "Device") {
                     Send-Frame @{type="preview";goBack=$true}
                     Start-Sleep -Milliseconds 320
                     Send-Frame @{type="preview";checkPage=$true}
                     $stateReply = Assert-Reply "page"
                     if ($stateReply.expanded) { throw "Stale expansion on return to $page" }
                     if ($stateReply.notice -or $stateReply.timer) { throw "Stale warning on back navigation" }
-                    if ($stateReply.page -ne $page -or $stateReply.back -ne ($page -ne "Devices")) {
+                    if ($stateReply.page -ne $page -or $stateReply.back -ne ($page -ne "Device")) {
                         throw "Back navigation failed for $page"
                     }
                 }
                 Write-Output "Verified title bar history and inline shortcut removal"
-                Send-Frame @{type="preview";page="Devices";paneOpen=$false}
+                Send-Frame @{type="preview";page="Device";paneOpen=$false}
                 Save-View "headphones-compact"
                 Send-Frame @{type="preview";page="Settings";paneOpen=$true}
                 $labels = (Get-Content "$PSScriptRoot/../src/AirPodsUtility.Host/Assets/locales/zh-CN.json" -Raw | ConvertFrom-Json -AsHashtable).labels
@@ -192,7 +202,7 @@ foreach ($mode in @("main","notification","playback")) {
                 Assert-Reply "cancelled"
                 Start-Sleep -Milliseconds 300
                 Send-Frame @{type="labels";lang="en-US";labels=$en}
-                Send-Frame @{type="preview";page="Devices";width=680}
+                Send-Frame @{type="preview";page="Device";width=680}
                 Send-Frame @{type="battery";battery=$battery}
                 Save-View "headphones-batteries-narrow"
                 Send-Frame @{type="preview";testReadings=$true;count=2}
@@ -204,7 +214,7 @@ foreach ($mode in @("main","notification","playback")) {
                 $device.conn = "notConnected"
                 Send-Frame @{type="devices";devices=@($device);attached=$null}
                 Send-Frame @{type="state";state=$null}
-                Send-Frame @{type="preview";page="Devices";expanded=$true}
+                Send-Frame @{type="preview";page="Device";expanded=$true}
                 Save-View "not-connected"
                 Send-Frame @{type="preview";testOffline=$true}
                 Assert-Reply "offline"
@@ -213,7 +223,7 @@ foreach ($mode in @("main","notification","playback")) {
                 $device.conn = "elsewhere"
                 $device.name = "Alex’s AirPods Pro with a long device name"
                 Send-Frame @{type="devices";devices=@($device);attached=$null}
-                Send-Frame @{type="preview";width=680;page="Devices"}
+                Send-Frame @{type="preview";width=680;page="Device"}
                 Save-View "headphones-narrow"
                 Send-Frame @{type="preview";page="Settings";expanded=$true}
                 Save-View "settings-narrow"
@@ -244,6 +254,22 @@ foreach ($mode in @("main","notification","playback")) {
                 Save-View "hud-listening"
                 Send-Frame @{type="status";kind="lowBattery";name="AirPods Pro";detail="Low Battery";theme="light";pct=8}
                 Save-View "hud-low"
+                Send-Frame @{type="status";kind="lowBattery";caseBattery=$true;art="AirPods Pro 3";name="Alex’s AirPods Pro";detail="充电盒电量不足";language="zh-CN";theme="dark";pct=10;battery=@{left=@{pct=82}}}
+                Save-View "hud-case-zh"
+                Send-Frame @{type="status";kind="lowBattery";caseBattery=$true;art="AirPods Pro 3";name="Alex’s AirPods Pro";detail="Case Low Battery";language="en-US";theme="light";pct=5}
+                Save-View "hud-case-en"
+                Send-Frame @{type="status";kind="listening";name="Alex’s AirPods Pro";detail="Noise Cancellation";theme="dark";battery=@{left=@{pct=14}}}
+                Save-View "hud-dark14"
+                Send-Frame @{type="status";kind="listening";name="小明的 AirPods Pro";detail="通透模式";theme="light";battery=@{left=@{pct=14}}}
+                Save-View "hud-zh"
+                Send-Frame @{type="status";kind="listening";name="Alex’s AirPods Pro";detail="降噪";language="zh-CN";theme="dark";battery=@{left=@{pct=9}}}
+                Save-View "hud-zh-anc"
+                Send-Frame @{type="status";kind="listening";name="Alex’s AirPods Pro";detail="Transparenz";language="de-DE";theme="light";battery=@{left=@{pct=9}}}
+                Save-View "hud-de-transparency"
+                Send-Frame @{type="status";kind="moved";name="Alex’s AirPods Pro";detail="已经移到iPhone";language="zh-CN";theme="dark"}
+                Save-View "hud-zh-moved"
+                Send-Frame @{type="status";kind="connectionFailed";name="AirPods";detail="Verbindung fehlgeschlagen";theme="light";battery=$battery}
+                Save-View "hud-de"
                 Send-Frame @{type="status";kind="disconnected";name="AirPods Pro";detail="Disconnected";theme="dark";battery=$battery}
                 Save-View "hud-disconnected"
                 Send-Frame @{type="status";kind="connecting";name="AirPods Pro";detail="Connecting…";theme="dark";battery=$battery}
@@ -257,11 +283,46 @@ foreach ($mode in @("main","notification","playback")) {
                 Send-Frame @{type="endConnecting";id="unrelated"}
                 Start-Sleep -Milliseconds 2200
                 Send-Frame @{type="testInk"}
-                if ((Assert-Reply "ink").detail -ne "Connecting…") { throw "Early Connecting dismissal" }
+                if ((Assert-Reply "ink").detail -ne "Connecting") { throw "Early Connecting dismissal" }
+                Send-Frame @{type="endConnecting";id="pending";failure="Connection Failed"}
+                Start-Sleep -Milliseconds 160
+                Send-Frame @{type="testInk"}
+                $failed = Assert-Reply "ink"
+                if ($failed.detail -ne "Connection Failed" -or $failed.active -ne "Detail") { throw "Pending replacement: $failed" }
+                $failedMotion = Assert-Reply "motionComplete"
+                if ($failedMotion.elapsed -lt 3530 -or $failedMotion.elapsed -gt 3900) { throw "Failure duration: $failedMotion" }
+                Send-Frame @{type="status";kind="connecting";id="pending";detail="Connecting";name="AirPods";play=$true}
+                Start-Sleep -Milliseconds 900
+                $cancel = [Diagnostics.Stopwatch]::StartNew()
                 Send-Frame @{type="endConnecting";id="pending"}
                 $done = Assert-Reply "motionComplete"
-                if ($done.elapsed -lt 8700 -or $done.exit -lt 2) { throw "Invalid Connecting exit: $done" }
-                Write-Output "Verified pending connection lifetime and matching dismissal"
+                if ($cancel.ElapsedMilliseconds -lt 520 -or $cancel.ElapsedMilliseconds -gt 1200 -or $done.exit -lt 2) { throw "Invalid Connecting exit: $done" }
+                Write-Output "Verified pending, failure lifetime and cancellation"
+                $hover = @{type="status";kind="listening";id="pair";detail="Adaptive";name="AirPods";play=$true}
+                Send-Frame $hover
+                Start-Sleep -Milliseconds 900
+                Send-Frame @{type="testHover";hover=$true}
+                Start-Sleep -Milliseconds 4100
+                $leave = [Diagnostics.Stopwatch]::StartNew()
+                Send-Frame @{type="testHover";hover=$false}
+                $held = Assert-Reply "motionComplete"
+                if ($leave.ElapsedMilliseconds -lt 2500 -or $leave.ElapsedMilliseconds -gt 2950) { throw "Hover floor: $held" }
+                Send-Frame $hover
+                Start-Sleep -Milliseconds 750
+                Send-Frame @{type="testHover";hover=$true}
+                Start-Sleep -Milliseconds 750
+                Send-Frame @{type="testHover";hover=$false}
+                $early = Assert-Reply "motionComplete"
+                if ($early.elapsed -lt 4530 -or $early.elapsed -gt 4900) { throw "Early hover: $early" }
+                Send-Frame $hover
+                Start-Sleep -Milliseconds 900
+                Send-Frame @{type="testHover";hover=$true}
+                Start-Sleep -Milliseconds 500
+                $close = [Diagnostics.Stopwatch]::StartNew()
+                Send-Frame @{type="testClose"}
+                $closed = Assert-Reply "motionComplete"
+                if ($close.ElapsedMilliseconds -lt 520 -or $close.ElapsedMilliseconds -gt 1200 -or $closed.exit -lt 2) { throw "Close: $closed" }
+                Write-Output "Verified early and extended hover, two-second floor and close exit"
                 Send-Frame @{type="status";kind="connected";detail="Connected";name="AirPods";battery=$battery;theme="light";play=$true}
                 $motion = Assert-Reply "motionComplete"
                 if ($motion.elapsed -lt 8870 -or $motion.elapsed -gt 9400 -or $motion.entry -lt 2 -or $motion.exit -lt 2) {

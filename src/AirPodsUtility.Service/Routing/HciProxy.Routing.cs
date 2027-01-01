@@ -4,18 +4,6 @@ namespace AirPodsUtility.Service;
 
 internal sealed partial class HciProxy
 {
-    internal sealed class RoutingState(ulong peer) : RoutingAnnouncement
-    {
-        public readonly ulong Peer = peer;
-        public bool Call;
-        public long LastSwitch = -2000;
-        public bool PeerStreaming, OwnsAudio;
-        public int PeerScore;
-        public long PeerUpdated, RequestedAt, ReversedUntil, LastRequestAt;
-        public uint LastRequest;
-        public bool MacLabel;
-    }
-
     private int _playbackQuery;
 
     // 6,400 BR/EDR slots = 4 seconds. No keepalive traffic. Only adjust a
@@ -29,13 +17,15 @@ internal sealed partial class HciProxy
                 !link.CallAudio && !link.MicStreaming && !link.MicReported && link.Voice == null;
     }
 
-    public void SetMediaReturn(AapChannel ch, bool enabled)
+    public void SetMediaReturn(AapChannel ch, bool enabled, bool lastOnly)
     {
         lock (_gate)
         {
             var link = ch.Link;
             if (link.Aap != ch || !ch.IsOpen || link.Did?.KeepHandsFreeControl != true) return;
+            link.Routes.LastConnectedOnly = lastOnly;
             link.MediaReturn = enabled;
+            Log.Info("route", $"Playback policy: lastOnly={lastOnly}, standby={enabled}");
             if (enabled) TrySetSupervisionLocked(link);
         }
     }
@@ -53,61 +43,54 @@ internal sealed partial class HciProxy
     {
         if (packet.Length < 6 || !packet.StartsWith("\x04\0\x04\0"u8)) return;
         ushort opcode = BinaryPrimitives.ReadUInt16LittleEndian(packet[4..]);
+        // Observe safety signals even with Seamless Connection off. Only
+        // opted-in links may send routing messages or change ownership.
+        if (opcode == 0x1D)
+        {
+            ch.KnownAirPods = RenderRepair.Recognize(packet);
+            return;
+        }
+        bool participate = link.Did?.KeepHandsFreeControl == true;
+        if (!participate && opcode is not (0x2E or 0x0E)) return;
         if (opcode == 0x2E)
         {
             var hosts = SmartRouting.ReadHosts(packet, _localAddress);
-            link.IncomingUntil = hosts.Incoming ? Environment.TickCount64 + TiPiTable.IncomingMs : 0;
+            long now = Environment.TickCount64;
             ulong peer = hosts.Peer;
-            long stamp = ((long)packet.Length << 24) | ((long)hosts.LocalState << 16) |
-                ((long)hosts.LocalFlags << 8) | hosts.PeerFlags;
-            if (stamp != link.LastTiPi)
-            {
-                link.LastTiPi = stamp;
-                Log.Info("route", $"TiPi dual={peer != 0}, third={hosts.Third}, local={hosts.LocalState}/{hosts.LocalFlags:X2}, peerFlags={hosts.PeerFlags:X2}, localAudio={link.MediaSource == _localAddress}");
-            }
-            if (peer == (link.Routing?.Peer ?? 0))
-            {
-                if (link.Routing is { } current)
-                    SetOwnership(current, (hosts.LocalFlags & 2) != 0);
-                if (peer == 0 && !hosts.Third) link.HandoffUntil = 0;
-                if (peer == 0 && hosts.Third && hosts.LocalState == 0 && link.HandoffUntil != 0)
-                    link.YieldedSlot = true;
-                return;
-            }
-            // The final table before resource loss can still say Windows is connected.
-            link.HandoffUntil = peer == 0 && link.Routing is { Call: false } && hosts.Third
-                ? Environment.TickCount64 + TiPiTable.SwapMs : 0;
-            link.YieldedSlot = link.HandoffUntil != 0 && hosts.LocalState == 0;
-            if (link.Did?.KeepHandsFreeControl == true && link.AapDevice)
-                ch.SendDualHost(peer != 0);
+            if (link.Routes.ObserveHosts(hosts, packet.Length, now))
+                Log.Info("route", $"TiPi dual={peer != 0}, third={hosts.Third}, local={hosts.LocalState}/{hosts.LocalFlags:X2}, peerFlags={hosts.PeerFlags:X2}, localAudio={link.Routes.Source == _localAddress}");
+            if (!participate || !link.AapDevice) return;
+            bool wasOwner = link.Routing?.OwnsAudio == true;
+            bool rebound = link.Routes.Bind(hosts, link.Did?.MacLabel == true, now, _localAddress);
+            bool ownerNow = link.Routing?.OwnsAudio == true;
+            if (rebound || wasOwner != ownerNow) ch.SendDualHost(peer, ownerNow);
+            if (!rebound) return;
             // An answer from the previous peer must never start playback
             // against a different host, including during the no-peer gap.
-            if (link.Avdtp is { Negotiating: > 0 } pending && pending.StartRoute == link.Routing)
+            if (link.Start.Negotiating != 0 && link.Avdtp is { } pending)
             {
-                pending.CancelStart();
-                if (pending.WindowsStreaming && !pending.Streaming) RestartGateLocked(link, ch, pending, true);
+                bool newPeer = link.Start.StartRoute?.Peer != peer;
+                link.Start.CancelStart();
+                if (pending.WindowsStreaming && !pending.Streaming) RestartGateLocked(link, ch, pending, newPeer);
             }
-            link.Routing = null;
-            if (peer == 0 || !link.AapDevice) return;
-            var route = link.Routing = new RoutingState(peer)
-            {
-                MacLabel = link.Did?.MacLabel == true,
-                OwnsAudio = (hosts.LocalFlags & 2) != 0,
-                Call = link.SourceCall
-            };
-            bool playing = !route.Call && link.MediaSource != peer &&
+            if (link.Routing is not { } route) return;
+            bool playing = !route.Call && link.Routes.Source != peer &&
                 link.Avdtp is { Streaming: true, WindowsStreaming: true };
             Log.Info("route", $"Two connected hosts confirmed. Mac label={route.MacLabel}");
-            SendL2capLocked(link, ch.RemoteCid, SmartRouting.Identity(_localAddress, peer, 0, route.MacLabel, playing));
+            SendL2capLocked(link, ch.RemoteCid, link.Routes.Identity(_localAddress, route, now));
             // Synchronize the score without issuing another ownership claim.
             // A new peer can be a manual route while the old stream drains.
             AnnounceLocked(link, route, playing, initial: true);
+            route.BindStart(playing && link.Routes.InitialDual && !link.Routes.LastConnectedOnly);
+            if (link.Routes.Source == _localAddress && _localAddress != 0)
+                ConfirmBoundStartLocked(link, ch, route, true);
             TrySetSupervisionLocked(link);
         }
         else if (opcode == 9 && packet.Length == 11 && packet[6] == 6 && packet[7] <= 1 &&
             link.Routing is { } owner)
         {
-            SetOwnership(owner, packet[7] == 1);
+            Log.Info("route", $"Ownership report: local={packet[7] == 1}, previous={owner.OwnsAudio}");
+            owner.SetOwnership(packet[7] == 1);
         }
         else if (opcode == 0x11 && link.Routing is { } pair && ch.IsOpen)
         {
@@ -120,31 +103,40 @@ internal sealed partial class HciProxy
             // The first source report can precede the peer table after paging.
             if (link.Did?.KeepHandsFreeControl == true)
                 ch.SendLocalSource(_localAddress != 0 && source == _localAddress && state == 2);
-            link.MediaSource = state == 2 ? source : 0;
-            link.SourceCall = state is not (0 or 2);
-            if (link.Routing is not { } current) return;
-            current.Call = link.SourceCall;
-            if (state == 2 && source == current.Peer && current.Announced)
-                AnnounceLocked(link, current, false);
+            if (link.Routing is { } observed)
+                Log.Info("route", $"Source report: state={state}, local={source == _localAddress}, peer={source == observed.Peer}, owned={observed.OwnsAudio}, phase={observed.State}");
+            link.Routes.ObserveSource(source, state, Environment.TickCount64);
+            if (!participate || link.Routing is not { } current) return;
+            if (state != 0)
+                ConfirmBoundStartLocked(link, ch, current, state == 2 && source == _localAddress && source != 0);
+            if (state == 2 && source == current.Peer && !current.TakeoverPending && !current.Switching(Environment.TickCount64))
+            {
+                current.Yield();
+                current.SetOwnership(false);
+                if (current.Announced) AnnounceLocked(link, current, false);
+            }
         }
     }
 
-    private static void SetOwnership(RoutingState route, bool owned)
+    private void ConfirmBoundStartLocked(Link link, AapChannel ch, RoutingState route, bool local)
     {
-        if (owned && !route.OwnsAudio) route.OwnershipRestored();
-        route.OwnsAudio = owned;
+        if (!route.ConfirmStart(local, CanSwitch(link, route) && !link.Routes.LastConnectedOnly &&
+            link.Avdtp is { Streaming: true, WindowsStreaming: true } && !link.Start.StartPending &&
+            !route.BlocksAutomatic(Environment.TickCount64))) return;
+        Log.Info("route", "Completing pre-control START on confirmed local source");
+        SendL2capLocked(link, ch.RemoteCid, [4, 0, 4, 0, 9, 0, 6, 1, 0, 0, 0]);
     }
 
-    private void AnnounceLocked(Link link, RoutingState route, bool playing, bool initial = false)
+    private void AnnounceLocked(Link link, RoutingState route, bool playing, bool initial = false, bool windowsPause = false)
     {
         if (link.Aap is not { IsOpen: true } ch) return;
-        var (score, claim) = route.Publish(playing, initial);
+        var (score, claim) = route.Publish(playing, Environment.TickCount64, initial, windowsPause);
         byte[]? ownership = claim ? [4, 0, 4, 0, 9, 0, 6, playing ? (byte)1 : (byte)0, 0, 0, 0] : null;
         if (score)
             SendL2capLocked(link, ch.RemoteCid, SmartRouting.Playback(_localAddress, route.Peer, playing, route.MacLabel),
                 ch.RemoteCid, ownership);
         else if (ownership != null) SendL2capLocked(link, ch.RemoteCid, ownership);
-        Log.Info("route", playing ? "Windows playing" : "Windows idle");
+        Log.Info("route", playing ? $"Windows playing: initial={initial}, claimed={claim}, owned={route.OwnsAudio}" : $"Windows idle: localSuspend={windowsPause}, release={claim}");
     }
 
     // A render client can remain open while the other host takes the buds.
@@ -162,26 +154,26 @@ internal sealed partial class HciProxy
             var link = ch.Link;
             if (link.Aap != ch || !ch.IsOpen || link.Routing is not { } route || route.Peer != peer ||
                 !CanSwitch(link, route) || route.Announced || route.TakeoverPending ||
-                link.Avdtp is not { MediaRemote: > 0, SignalRemote: > 0, Seid: > 0, OwnLabel: < 0, Starting: false } a)
+                link.Avdtp is not { MediaRemote: > 0, SignalRemote: > 0, Seid: > 0, OwnLabel: < 0 } a || link.Start.Starting)
             {
                 Log.Info("route", "Switch back skipped: route changed, busy or already local");
                 return;
             }
             long now = Environment.TickCount64;
-            if (now - route.LastSwitch < 1500) return;
-            route.LastSwitch = now;
-            route.ReversedUntil = 0;
-            // Apple starts a long backoff on receipt. Only emit for a real tap in the opt-in trial.
-            if (arrow && link.Did?.ReverseBanner == true && link.MediaSource == peer)
+            if (route.Switching(now)) return;
+            bool reverse = arrow && (link.Routes.Source == peer || link.Routes.Source == 0 && !route.OwnsAudio);
+            route.BeginSwitch(now, reverse);
+            // Only a tap for this peer, including an idle gap after it took ownership.
+            if (reverse)
             {
                 SendL2capLocked(link, ch.RemoteCid, SmartRouting.Reverse(peer));
                 Log.Info("route", "Sent ReverseBannerTapped");
             }
-            Log.Info("route", $"Switch back: Windows={a.WindowsStreaming}, sink={a.Streaming}, gated={a.Gate != null}, recent media={now - a.LastMediaAt < 500}");
+            Log.Info("route", $"Switch back: Windows={a.WindowsStreaming}, sink={a.Streaming}, gated={link.Start.Gate != null}, recent media={now - a.LastMediaAt < 500}");
             if (a.Streaming && a.WindowsStreaming)
             {
                 // Restart only this A2DP stream. Do not disturb the ACL or HFP.
-                a.SwitchAfterSuspend = route;
+                link.Start.SwitchAfterSuspend = route;
                 SendOwnAvdtpLocked(link, a, AvdtpSuspend);
             }
             else if (!a.Streaming && (a.WindowsStreaming || now - a.LastMediaAt < 500))
@@ -194,21 +186,20 @@ internal sealed partial class HciProxy
             {
                 // No evidence of a running stream. Allow a short window for
                 // the first actual media packet, without inventing playback.
-                a.AwaitMedia = route;
+                link.Start.AwaitMedia = route;
             }
         }
     }
 
-    private void EndRouteLocked(Link link, AvdtpState a)
+    private void EndRouteLocked(Link link, AvdtpState a, bool windowsPause = false)
     {
-        if (a.Gate != null) Log.Info("route", "Ended without taking audio");
-        a.SwitchAfterSuspend = a.AwaitMedia = null;
+        if (link.Start.Gate != null) Log.Info("route", "Ended without taking audio");
+        link.Start.Reset();
         a.LastMediaAt = -1000;
-        a.CancelStart();
         // Even if SUSPEND beat the START acknowledgement, the other host has
         // already seen our takeover. Clear its playback score without claiming ownership.
         if (link.Routing is { } route && (route.Announced || route.TakeoverPending))
-            AnnounceLocked(link, route, false);
+            AnnounceLocked(link, route, false, windowsPause: windowsPause);
     }
 
     // Forwarding the remote suspend can leave the Windows source unable to
@@ -222,7 +213,7 @@ internal sealed partial class HciProxy
         var a = link.Avdtp!;
         bool hold = complete && data.Length == 3 && data[1] == AvdtpSuspend &&
             a.LocalSeid is > 0 and < 63 && data[2] == a.LocalSeid << 2 &&
-            a.WindowsStreaming && a.Streaming && a.OwnLabel < 0 && !a.Starting &&
+            a.WindowsStreaming && a.Streaming && a.OwnLabel < 0 && !link.Start.Starting &&
             link.Routing is { } route && CanSwitch(link, route) && _send != null &&
             link.Aap is { IsOpen: true } && a.SignalRemote != 0 && a.MediaRemote != 0;
         Log.Info("route", $"Remote AVDTP command={data[1]}, proxy suspend={hold}");
@@ -241,7 +232,7 @@ internal sealed partial class HciProxy
             link.CallAudio || link.MicStreaming || link.MicReported || link.Voice != null ||
             a.Streaming || a.OwnLabel >= 0) return false;
         AnswerWindowsLocked(link, a, label, AvdtpStart);
-        if (a.Gate == null && a.Negotiating == 0)
+        if (link.Start.Gate == null && link.Start.Negotiating == 0)
         {
             Log.Info("route", "Windows START pending playback classification");
             RestartGateLocked(link, ch, a, false);
@@ -257,33 +248,39 @@ internal sealed partial class HciProxy
             int id;
             lock (_gate)
             {
-                if (link.Avdtp != a || a.Gate != gate || !_links.TryGetValue(link.Handle, out var current) || current != link)
+                if (link.Avdtp != a || link.Start.Gate != gate || !_links.TryGetValue(link.Handle, out var current) || current != link)
                     return;
                 // A TiPi host swap can leave a transient three-entry table. Keep
                 // classifying the same Windows stream across the swap. A host change
                 // alone must never release a notification as audible playback.
+                if (link.Aap != ch && link.Aap is { IsOpen: true } replacement && !link.A2dpHeld)
+                {
+                    RestartGateLocked(link, replacement, a, gate.WaitingForPause);
+                    return;
+                }
                 if (link.Aap != ch || !ch.IsOpen || link.A2dpHeld)
                 {
                     ReleaseStartLocked(link, a, null);
                     return;
                 }
-                id = a.Query = ++_playbackQuery;
+                id = link.Start.Query = ++_playbackQuery;
                 ch.QueryPlayback(id);
             }
             await Task.Delay(delay = Math.Min(400, delay + 80)).ConfigureAwait(false);
             lock (_gate)
             {
-                if (link.Avdtp != a || a.Gate != gate) return;
-                if (a.Query != id) continue;
+                if (link.Avdtp != a || link.Start.Gate != gate) return;
+                if (link.Start.Query != id) continue;
             }
             // Slow media provider or older client. Bound the wait and let audio through.
             await Task.Delay(750).ConfigureAwait(false);
             lock (_gate)
             {
-                if (link.Avdtp != a || a.Gate != gate || !_links.TryGetValue(link.Handle, out var current) || current != link)
+                if (link.Avdtp != a || link.Start.Gate != gate || !_links.TryGetValue(link.Handle, out var current) || current != link)
                     return;
-                if (a.Query != id) continue;
-                if (link.SourceCall || gate.WaitingForPause && link.Routing != null) continue;
+                if (link.Start.Query != id) continue;
+                if (link.Aap != ch || link.Routes.Call || gate.WaitingForPause && link.Routing != null) continue;
+                if (!link.Routes.AllowsPlayback(_localAddress, Environment.TickCount64)) continue;
                 Log.Warn("route", "Playback query timed out, releasing stream");
                 ReleaseStartLocked(link, a, null);
                 return;
@@ -297,18 +294,24 @@ internal sealed partial class HciProxy
         lock (_gate)
         {
             var link = ch.Link;
-            if (link.Aap != ch || !ch.IsOpen || link.Avdtp is not { Gate: { } gate } a ||
-                a.Query == 0 || a.Query != BinaryPrimitives.ReadInt32LittleEndian(message[1..])) return;
-            a.Query = 0;
+            if (link.Aap != ch || !ch.IsOpen || link.Avdtp is not { } a || link.Start.Gate is not { } gate ||
+                link.Start.Query == 0 || link.Start.Query != BinaryPrimitives.ReadInt32LittleEndian(message[1..])) return;
+            link.Start.Query = 0;
             var intent = (PlaybackIntent)message[5];
-            if (a.PreviousIntent != intent)
+            if (link.Start.PreviousIntent != intent)
             {
                 Log.Info("route", $"Playback session: {intent}");
-                a.PreviousIntent = intent;
+                link.Start.PreviousIntent = intent;
             }
-            if (!gate.Accept(intent, Environment.TickCount64) || link.SourceCall || link.CallAudio ||
+            if (!gate.Accept(intent, Environment.TickCount64) || link.Routes.Call || link.CallAudio ||
                 link.MicStreaming || link.MicReported || link.Voice != null || link.VoiceWanted != null ||
                 link.Routing is { Call: true }) return;
+            if (!link.Routes.AllowsPlayback(_localAddress, Environment.TickCount64))
+            {
+                Log.Info("route", "When Last Connected: keeping peer route");
+                WaitForNewEdgeLocked(link, ch, a);
+                return;
+            }
             var route = intent == PlaybackIntent.Unavailable ? null : link.Routing;
             if (route != null && !CanSwitch(link, route)) route = null;
             if (route != null && TryNegotiateLocked(link, ch, a, route)) return;
@@ -318,7 +321,7 @@ internal sealed partial class HciProxy
 
     private void ReleaseStartLocked(Link link, AvdtpState a, RoutingState? route, int previousScore = 100)
     {
-        a.AwaitMedia = null;
+        link.Start.AwaitMedia = null;
         if (!a.WindowsStreaming || link.A2dpHeld || a.OwnLabel >= 0 || a.Streaming)
         {
             EndRouteLocked(link, a);
@@ -327,11 +330,15 @@ internal sealed partial class HciProxy
         byte[]? takeover = null;
         if (route != null && link.Aap is { IsOpen: true })
         {
-            route.Start();
-            takeover = SmartRouting.TakeOver(route.Peer, previousScore);
-            Log.Info("route", "Queuing ownership notification and START together");
+            if (route.Start(Environment.TickCount64, _localAddress != 0 && link.Routes.Source == _localAddress))
+                Log.Info("route", "Local route START without a new takeover");
+            else
+            {
+                takeover = SmartRouting.TakeOver(route.Peer, previousScore);
+                Log.Info("route", "Queuing ownership notification and START together");
+            }
         }
-        a.BeginStart(takeover == null ? null : route);
+        link.Start.BeginStart(link.Aap is { IsOpen: true } ? route : null);
         SendOwnAvdtpLocked(link, a, AvdtpStart, takeover);
     }
 }

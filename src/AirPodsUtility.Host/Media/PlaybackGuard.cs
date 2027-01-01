@@ -17,6 +17,10 @@ internal sealed class PlaybackGuard : IDisposable
     private bool _closed, _refreshEvents, _dirty;
     private Task? _worker;
     private Task<nint>? _player;
+    // The retained transport may still point at an already paused player.
+    // Keep playback evidence independent of the handle used for the arrow.
+    private bool _playing;
+    internal bool Playing { get { lock (_gate) return !_closed && _playing; } }
     private Task<bool>? _paused;
     private long _movedAt;
     internal ulong Address { get; }
@@ -99,6 +103,7 @@ internal sealed class PlaybackGuard : IDisposable
             Task<nint>? release = null;
             lock (_gate)
             {
+                _playing = handle != 0;
                 if (first)
                 {
                     if (handle == 0 && _player == sample) _player = null;

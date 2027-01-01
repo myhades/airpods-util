@@ -68,7 +68,8 @@ internal static class Proximity
     /// disagrees and at least one agrees. Else null (tampered or not from this pair). A decrypted level that is neither
     /// valid nor 0xFF (absent) keeps the matching value of <paramref name="previous"/>.
     /// </summary>
-    public static PodBatteries? ReadBatteries(ReadOnlySpan<byte> data, Aes encKey, bool single, in PodBatteries previous)
+    public static PodBatteries? ReadBatteries(ReadOnlySpan<byte> data, Aes encKey, bool single, in PodBatteries previous,
+        out byte? streamState, out byte? hostScores)
     {
         bool leftFirst = (data[5] & 0x20) != 0;
         int low = data[6] & 0x0F;
@@ -76,6 +77,13 @@ internal static class Proximity
         int flags = data[7] >> 4;
         Span<byte> plain = stackalloc byte[16];
         encKey.DecryptEcb(data[11..], plain, PaddingMode.None);
+
+        // The observed Pro 3 advertisements repeat source count and audio
+        // state in the low nibble. A disagreement is never permission to page.
+        streamState = !single && ModelId(data) == 0x2027 && ((plain[0] ^ data[10]) & 15) == 0
+            ? (byte)(plain[0] & 15) : null;
+
+        hostScores = streamState is not null ? plain[10] : null;
 
         if (single)
         {

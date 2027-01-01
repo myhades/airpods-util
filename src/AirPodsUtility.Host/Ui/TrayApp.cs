@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using AirPodsUtility.Host.Audio;
@@ -53,10 +52,10 @@ internal sealed partial class TrayApp : ApplicationContext
 
     // How long the service must be down without a break before the B1 toast.
     private const int ServiceDownToastMs = 10_000;
-    private const char MiddleDot = (char)0xB7;
 
     private readonly SettingsStore _settings;
     private readonly ConnectionManager _connections;
+    private readonly ConnectionCoordinator _coordinator;
     private readonly NearbyService _nearby;
     private readonly MicPipeline _mic;
     private readonly ConversationDucker _ducker;
@@ -88,7 +87,6 @@ internal sealed partial class TrayApp : ApplicationContext
 
     private int _dirty;
     private MicStatus _micSeen;
-    private int _lowLatencyFailures;
     private ulong _lastAttached;
     // settings.json could not be loaded: the S1 toast waits for the first page init.
     private bool _settingsResetPending;
@@ -104,8 +102,8 @@ internal sealed partial class TrayApp : ApplicationContext
     // Last device/conn summary written to the log (UI thread).
     private string _connLogged = "";
 
-    public TrayApp(SettingsStore settings, ConnectionManager connections, NearbyService nearby, MicPipeline mic,
-        LowLatencyKeepAlive keepAlive, ConversationDucker ducker, Localization locales, bool startHidden)
+    public TrayApp(SettingsStore settings, ConnectionManager connections, ConnectionCoordinator coordinator, NearbyService nearby, MicPipeline mic,
+        ConversationDucker ducker, Localization locales, bool startHidden)
     {
         _settings = settings;
         _connections = connections;
@@ -113,7 +111,24 @@ internal sealed partial class TrayApp : ApplicationContext
         _mic = mic;
         _ducker = ducker;
         _locales = locales;
-        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+        _coordinator = coordinator;
+        coordinator.Changed += () => MarkDirty(Dirty.Devices);
+        coordinator.Connected += pair => ShowStatus(pair, "connected", ConnectedText);
+        coordinator.Departed += ShowDeparture;
+        coordinator.Moved += ShowMoved;
+        coordinator.AttemptFailed += FailConnecting;
+        coordinator.ReturnFailed += FailConnecting;
+        coordinator.Failed += (id, failure) =>
+        {
+            _quietActions.Remove(id);
+            SendToast(failure switch
+            {
+                ConnectionFailure.BluetoothOff => "bluetoothOff",
+                ConnectionFailure.Disconnect => "disconnectFailed",
+                _ => "connectFailed"
+            }, id);
+            if (failure == ConnectionFailure.Disconnect) SendRealState();
+        };
         _ui = SynchronizationContext.Current!;
         _prefs = settings.Ui;
         _locale = locales.Resolve(_prefs.Language);
@@ -122,8 +137,8 @@ internal sealed partial class TrayApp : ApplicationContext
         _accent = WindowsTheme.ReadAccent();
         _micStatus = mic.Status;
         _micSeen = _micStatus;
-        _host = new HostWindow(OnColorsChanged, OnDisplayChanged, OnHotKey);
-        _tray = new NotifyIcon();
+        _host = new HostWindow(OnColorsChanged, OnDisplayChanged, OnHotKey, _nearby.SessionActivity);
+        _tray = new NotifyIcon { Text = "AirPods Utility" };
         _tray.MouseClick += OnTrayClick;
 
         connections.Attached += OnAttached;
@@ -138,7 +153,6 @@ internal sealed partial class TrayApp : ApplicationContext
         mic.StatusChanged += OnMicStatus;
         mic.StageChanged += OnMicStage;
         mic.StageStopped += address => QueueToast("micModeStopped", address, "M3");
-        keepAlive.Failed += OnLowLatencyFailed;
         nearby.BatteryChanged += (id, cells) => _ui.Post(_ =>
         {
             if (!_exiting && !_connections.IsLinkUp(id)) CheckBattery(id, cells);
@@ -184,31 +198,15 @@ internal sealed partial class TrayApp : ApplicationContext
     private void OnAttached(AapSession session)
     {
         session.Changed += OnSessionChanged;
-        session.RemoteLoss += OnRemoteLoss;
-        session.Moved += OnMoved;
-        session.LocalTakeover += OnLocalTakeover;
-        // An AAP session can be replaced while its ACL survives. Do not
-        // inherit an earlier client's Active preference in Standard.
-        if (HostSettings.SupportsSeamless(session.Address))
-            _ = session.ConfigureReturnAsync(_settings.Get(session.Address).ReconnectOnPlayback);
+        session.LongPressed += OnLongPressed;
         Volatile.Write(ref _lastAttached, session.Address);
-        lock (_linkLock)
-        {
-            if (_attachWaits.Remove(session.Address, out TaskCompletionSource? wait))
-            {
-                Log.Info("ui", $"attached {Mac.Format(session.Address)}: user connect wait completed");
-                wait.TrySetResult();
-            }
-        }
         MarkDirty(Dirty.Session);
     }
 
     private void OnDetached(AapSession session)
     {
         session.Changed -= OnSessionChanged;
-        session.RemoteLoss -= OnRemoteLoss;
-        session.Moved -= OnMoved;
-        session.LocalTakeover -= OnLocalTakeover;
+        session.LongPressed -= OnLongPressed;
         MarkDirty(Dirty.Session);
     }
 
@@ -263,47 +261,11 @@ internal sealed partial class TrayApp : ApplicationContext
     }
 
     // CM notification thread. A link coming up ends a user connect's wait; a drop is only a status change.
-    private void OnLinkChanged(ulong address, bool up)
-    {
-        if (!up)
-        {
-            _ui.Post(_ =>
-            {
-                if (Standby?.Address == address) _ = Standby.StopFollowingAsync();
-            }, null);
-        }
-        if (up)
-        {
-            _ui.Post(_ => CancelMediaReturn(address), null);
-            lock (_linkLock)
-            {
-                if (_linkWaits.Remove(address, out TaskCompletionSource? wait))
-                {
-                    Log.Info("ui", $"link up {Mac.Format(address)}: user connect link wait completed");
-                    wait.TrySetResult();
-                }
-            }
-        }
-        MarkDirty(Dirty.Devices);
-    }
+    private void OnLinkChanged(ulong address, bool up) => MarkDirty(Dirty.Devices);
 
     private void OnHostSettingsChanged(ulong address, HostSettings settings)
     {
-        if (HostSettings.SeamlessMode(address) != null)
-        {
-            if (_connections.Session is { } session && session.Address == address)
-                _ = session.ConfigureReturnAsync(settings.ReconnectOnPlayback);
-            _ui.Post(_ =>
-            {
-                if (_settings.Get(address).ReconnectOnPlayback) return;
-                if (Returning(address) &&
-                    _connectCancels.TryGetValue(address, out var pending)) pending.Cancel();
-                if (Standby?.Address != address) return;
-                CancelMediaReturn();
-                _lastPrepareAt = -10_000;
-                RetireWhenIdle(Standby);
-            }, null);
-        }
+        if (_connections.Session is { } current && current.Address == address) current.RefreshTracking();
         lock (_hostSettingsLock)
         {
             _hostSettingsDirty.Add(address);
@@ -320,13 +282,6 @@ internal sealed partial class TrayApp : ApplicationContext
         }
         _micSeen = status;
         MarkDirty(Dirty.Mic);
-    }
-
-    // Raised on the thread that applied the setting: on attach or inside SetHostSettingsAsync.
-    private void OnLowLatencyFailed()
-    {
-        Interlocked.Increment(ref _lowLatencyFailures);
-        QueueToast("lowLatencyFailed", Volatile.Read(ref _lastAttached));
     }
 
     // ---- UI thread ----
@@ -380,63 +335,10 @@ internal sealed partial class TrayApp : ApplicationContext
         QueueToast("serviceDown", 0, "B1");
     }
 
-    private ulong _connectedAddress;
-    private bool _checkingPlayback;
-    private CancellationTokenSource? _playbackWatch;
-
-    // One observer per attached address, across AAP-only retries. This never pages
-    // the device or changes the Windows default. Endpoint churn wakes a fresh read.
-    private async Task WatchPlaybackAsync(ulong address, CancellationToken ct)
-    {
-        try
-        {
-            PlaybackEndpoints playback = _connections.Playback;
-            while (true)
-            {
-                Task changed = playback.NextChange;
-                bool? active = await playback.ReadAsync(address, ct);
-                if (active != true && _checkingPlayback)
-                {
-                    // A normal cold connection brings up render just after AAP.
-                    active = await playback.WaitAsync(address, true, TimeSpan.FromSeconds(2), ct);
-                }
-                else if (active == false && _connectedAddress == address)
-                {
-                    if (ct.IsCancellationRequested || _exiting || _session?.Address != address) return;
-                    // The renderer is already gone. Only debounce the visible
-                    // status during profile transitions, never the player.
-                    _ = _connections.PlayerFor(address)?.Interrupt(Interruption.OutputLost);
-                    active = await playback.WaitAsync(address, true, TimeSpan.FromMilliseconds(400), ct);
-                    if (active == true && !ct.IsCancellationRequested)
-                        _ = _connections.PlayerFor(address)?.Refresh();
-                }
-                if (ct.IsCancellationRequested || _exiting || _session?.Address != address) return;
-                bool wasChecking = _checkingPlayback;
-                _checkingPlayback = false;
-                if (active is bool available && available != (_connectedAddress == address) &&
-                    (!available || (_connections.IsLinkUp(address) && _connections.ShownSession?.Address == address)))
-                {
-                    _connectedAddress = available ? address : 0;
-                    Log.Info("playback", $"{Mac.Format(address)}: render active={available}");
-                    if (available)
-                    {
-                        _ = _connections.PlayerFor(address)?.Refresh();
-                        bool handled = _cycle is { State: MediaReturnCycle.Phase.Returning or MediaReturnCycle.Phase.Pausing } cycle &&
-                            cycle.Address == address;
-                        await RestoreOutputAsync(address);
-                        if (ct.IsCancellationRequested || _exiting) return;
-                        if (!handled)
-                            ShowStatus(_session, "connected", Text("status.connected"));
-                    }
-                    else ShowDeparture(_session);
-                    MarkDirty(Dirty.Devices);
-                }
-                else if (wasChecking) MarkDirty(Dirty.Devices);
-                await changed.WaitAsync(ct);
-            }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-    }
+    private ulong _renderAddress => _coordinator.RenderAddress;
+    private bool _checkingPlayback => _coordinator.CheckingPlayback;
+    private IReadOnlyCollection<ulong> _connecting => _coordinator.Connecting;
+    private IReadOnlySet<ulong> _cancelled => _coordinator.Cancelled;
 
     private void Flush()
     {
@@ -450,27 +352,9 @@ internal sealed partial class TrayApp : ApplicationContext
         if (session != _session)
         {
             Log.Info("ui", $"session {(_session is null ? "none" : Mac.Format(_session.Address))} -> {(session is null ? "none" : Mac.Format(session.Address))}");
-            if (_session != null && _session.Address != session?.Address && _connectedAddress == _session.Address)
-            {
-                ShowDeparture(_session);
-                _connectedAddress = 0;
-            }
-            bool changedPair = _session?.Address != session?.Address;
-            if (changedPair)
-            {
-                _playbackWatch?.Cancel();
-                _playbackWatch?.Dispose();
-                _playbackWatch = null;
-                _checkingPlayback = session != null;
-            }
             _listeningTimer.Stop();
             _listening.Reset();
             _session = session;
-            if (changedPair && session != null)
-            {
-                _playbackWatch = new CancellationTokenSource();
-                _ = WatchPlaybackAsync(session.Address, _playbackWatch.Token);
-            }
             _sessionStatus = SessionStatus.Initializing;
             dirty |= Dirty.Session | Dirty.Devices | Dirty.Status;
         }
@@ -495,7 +379,6 @@ internal sealed partial class TrayApp : ApplicationContext
             _micStatus = _mic.Status;
         }
         DeviceState? state = session?.State;
-        UpdateStandby(session);
         TrackModes(session);
         SyncConnecting();
         if (state is not null && (dirty & Dirty.Status) != 0)
@@ -513,8 +396,11 @@ internal sealed partial class TrayApp : ApplicationContext
             if (_listening.Observe(state, max, Environment.TickCount64) && _prefs.Overlay)
             {
                 _listeningTimer.Stop();
-                if (max) PresentListeningMode();
-                else _listeningTimer.Start();
+                if (!ViewingHome(session.Address))
+                {
+                    if (max) PresentListeningMode();
+                    else _listeningTimer.Start();
+                }
             }
         }
         if (state is not null && (dirty & (Dirty.Battery | Dirty.Session)) != 0)
@@ -528,7 +414,6 @@ internal sealed partial class TrayApp : ApplicationContext
                 _overlay.Post(_writer.End());
             }
         }
-        UpdateTrayTooltip();
         if (MainLive)
         {
             SendMainDeltas(dirty, state);
@@ -744,12 +629,12 @@ internal sealed partial class TrayApp : ApplicationContext
     private string Conn(KnownDevice device, out NearbyOffer? offer)
     {
         _offerByAddress.TryGetValue(device.Address, out offer);
-        if (device.Attached && device.LinkUp && _connectedAddress == device.Address) return "connected";
+        if (device.Attached && device.LinkUp && _renderAddress == device.Address) return "connected";
         if (_connecting.Contains(device.Address) || offer is { State: OfferState.Connecting })
         {
             return "connecting";
         }
-        if (device.Attached) return _checkingPlayback ? "connecting" : "notConnected";
+        if (device.Attached) return device.LinkUp && _checkingPlayback ? "connecting" : "notConnected";
         switch (device.Idle)
         {
             case IdleReason.UserDisconnected:
@@ -809,55 +694,8 @@ internal sealed partial class TrayApp : ApplicationContext
                 _tray.Icon = _trayIcon;
                 old?.Dispose();
             }
-            UpdateTrayTooltip();
         }
         _tray.Visible = !_prefs.HideTray;
-    }
-
-    private void UpdateTrayTooltip()
-    {
-        if (_prefs.HideTray) return;
-        string tip = _session is { } pair ? Tooltip(pair.State) : Text("status.notConnected");
-        if (tip != _tray.Text)
-        {
-            _tray.Text = tip;
-        }
-    }
-
-    // Name, followed by battery readings and microphone activity.
-    private string Tooltip(DeviceState state)
-    {
-        string name = state.Name ?? DeviceName(_session!.Address);
-        DeviceState battery = state.BatterySource;
-        var parts = new StringBuilder();
-        AppendPart(parts, "battery.left", battery.LeftBattery);
-        AppendPart(parts, "battery.right", battery.RightBattery);
-        AppendPart(parts, "battery.case", battery.CaseBattery);
-        AppendPart(parts, "battery.max", battery.HeadphoneBattery);
-        if (_micStatus == MicStatus.Live)
-        {
-            if (parts.Length > 0) parts.Append(' ').Append(MiddleDot).Append(' ');
-            parts.Append(Text("mic.title")).Append(' ').Append(Text("mic.status.live"));
-        }
-        string tip = parts.Length == 0 ? name : name + "\n" + parts;
-        return tip.Length <= 127 ? tip : tip[..127];
-    }
-
-    private void AppendPart(StringBuilder parts, string label, Battery battery)
-    {
-        if (battery.Percent is not { } pct)
-        {
-            return;
-        }
-        if (parts.Length > 0)
-        {
-            parts.Append(' ').Append(MiddleDot).Append(' ');
-        }
-        parts.Append(Text(label)).Append(' ').Append(Text("battery.pct").Replace("{pct}", pct.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal));
-        if (battery.Status == BatteryStatus.Charging)
-        {
-            parts.Append(' ').Append(Text("battery.charging").ToLowerInvariant());
-        }
     }
 
     // Native menu, rebuilt on each open so labels and the startup check are current.
@@ -889,7 +727,10 @@ internal sealed partial class TrayApp : ApplicationContext
         _listeningTimer.Stop();
         if (_session is not { } pair || pair != _connections.ShownSession || !_prefs.Overlay) return;
         if (_listening.Take(pair.State, IsMax(pair.Address), Environment.TickCount64) is { } mode)
-            ShowStatus(pair, "listening", Text("nc." + MessageWriter.Camel(mode)));
+        {
+            var key = "nc." + MessageWriter.Camel(mode);
+            ShowStatus(pair, "listening", _locale.Overlay(key, key));
+        }
     }
 
     private void CheckBattery(ulong id, PodBatteries cells)
@@ -902,21 +743,12 @@ internal sealed partial class TrayApp : ApplicationContext
         var pair = _session?.Address == id ? _session : null;
         if (full)
         {
-            string charged = _locale.Code switch
-            {
-                "zh-CN" => "已充满电", "de-DE" => "Vollständig geladen", _ => "Fully Charged"
-            };
-            ShowStatus(pair, "charged", charged, 100, target: id);
+            ShowStatus(pair, "charged", _locale.Overlay("charged"), 100, target: id);
             return;
         }
         if (low is not { } alert) return;
-        string detail = _locale.Code switch
-        {
-            "zh-CN" => alert.Case ? "充电盒电量不足" : "电池电量不足",
-            "de-DE" => alert.Case ? "Case-Batterie fast leer" : "Batterie fast leer",
-            _ => alert.Case ? "Case Low Battery" : "Low Battery"
-        };
-        ShowStatus(pair, "lowBattery", detail, alert.Percent, target: id);
+        string detail = _locale.Overlay(alert.Case ? "caseLow" : "low");
+        ShowStatus(pair, "lowBattery", detail, alert.Percent, target: id, caseBattery: alert.Case);
     }
 
     // ---- Exit (tray menu) ----
@@ -929,13 +761,9 @@ internal sealed partial class TrayApp : ApplicationContext
         }
         Log.Info("ui", "exit requested");
         _exiting = true;
-        CancelMediaReturn();
-        _playbackWatch?.Cancel();
-        _playbackWatch?.Dispose();
-        foreach (var pending in _connectCancels.Values.ToArray()) pending.Cancel();
         DestroyOverlay();
         DestroyMain();
-        await CloseStandbyAsync();
+        await _coordinator.DisposeAsync();
         await _mic.StopStreamAsync();
         await _connections.DisposeAsync();
         _ducker.Dispose();

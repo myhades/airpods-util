@@ -73,7 +73,21 @@ public sealed class AapSession : IAsyncDisposable
     private CancellationTokenSource? _heartRateCts;
     private Task _heartRateTask = Task.CompletedTask;
     private Task<SessionEnd> _readLoop = Task.FromResult(SessionEnd.Closed);
-    private byte _streamSequence;
+    private int _streamSequence;
+    private byte NextSequence() => unchecked((byte)Interlocked.Increment(ref _streamSequence));
+    private readonly HeadTracking? _tracking;
+    private readonly SpatialEndpoint? _endpoint;
+    private volatile bool _endpointAudible;
+    internal bool EndpointAudible => _endpointAudible;
+
+    internal void RefreshTracking()
+    {
+        if (_tracking == null) return;
+        // Never feed local mixer activity into routing or claim remote audio.
+        bool audible = WindowsPlaying || (!DualHost && _endpointAudible && !Handoff.RemotePlaying);
+        _ = _tracking.Update(State.ModelNumber == "A3065", State.Status == SessionStatus.Ready,
+            audible, CallAudio, mode: _endpoint == null ? "headTracked" : _settings.Get(Address).SpatialMode);
+    }
     // Reported capability set last queued for settings (read loop and initialization).
     private DeviceCapabilities _savedReported;
     // Pod-saved settings last queued for settings; guarded by _stateLock.
@@ -98,11 +112,9 @@ public sealed class AapSession : IAsyncDisposable
     private readonly Dictionary<int, byte[]> _lastInbound = [];
 
     /// <param name="productId">The pair's Bluetooth product ID (<see cref="LinkDevice.ProductId"/>), 0 when unknown.</param>
-    internal AapSession(ulong address, NamedPipeClientStream stream, SettingsStore settings, ushort productId, PlaybackGuard? playback = null)
+    internal AapSession(ulong address, NamedPipeClientStream stream, SettingsStore settings, ushort productId, PlaybackGuard? playback = null, Func<ulong, bool>? priming = null)
     {
         Address = address;
-        _seamless = HostSettings.SupportsSeamless(address);
-        _playback = playback;
         _stream = stream;
         _settings = settings;
         // The AirPods send 0x1D (model) only once this PC is their active device, which can take half a minute; until
@@ -111,12 +123,17 @@ public sealed class AapSession : IAsyncDisposable
         DeviceCapabilities baseline = Models.FromModelNumber(modelNumber)?.Capabilities ?? DeviceCapabilities.None;
         _savedPodSettings = settings.GetPodSettings(address);
         State = new DeviceState(settings.GetCapabilities(address), baseline, _savedPodSettings) { ModelNumber = modelNumber };
+        Routing = new SessionRouting(this, settings, playback, priming, _life.Token, SwitchBackAsync,
+            packet => WriteAsync(packet), ct => WriteAsync(Aap.Setting(6, 1), ct));
         _savedReported = State.Reported;
         // The AirPods never report 0x0A, 0x01 or 0x34, so the stored values are the starting state and are written on
         // attach; a device report of 0x0A or 0x01 still replaces them.
         State.SetSetting(Aap.EarDetectionId, Aap.Bool(settings.GetEarDetection(address)));
         State.SetSetting(Aap.MicSideId, (byte)settings.GetMicSide(address));
         State.SetSetting(Aap.AllowOffId, Aap.Bool(settings.GetAllowOff(address)));
+        _endpoint = SpatialEndpoint.Open(address);
+        if (_endpoint != null)
+            _tracking = new(start => WriteAsync(Aap.MotionStream(NextSequence(), start)), _endpoint);
     }
 
     public ulong Address { get; }
@@ -125,68 +142,20 @@ public sealed class AapSession : IAsyncDisposable
 
     /// <summary>Every inbound packet (including 0x58 mic audio), before it is parsed.</summary>
     public event PacketHandler? PacketReceived;
-    internal volatile bool DualHost;
-    internal volatile bool WindowsPlaying;
-    internal volatile bool OwnsAudio;
-    private readonly PlaybackGuard? _playback;
+    internal event Action<AapSession, bool>? LongPressed;
+    private volatile byte _rawMask;
+    private volatile bool _rawHold;
+    private bool _addedHoldBit;
+    internal SessionRouting Routing { get; }
+    internal AudioRoute Route => Routing.Route;
+    internal MediaPlayback Media => Routing.Media;
+    internal bool DualHost => Route.DualHost;
+    internal bool WindowsPlaying => Route.LocalSource;
+    internal bool OwnsAudio => Route.OwnsAudio;
+    internal Handoff Handoff => Route.Handoff;
+    internal ulong ReplacedBy => Routing.ReplacedBy;
 
-    // Match the observed Mac cadence. Source edges publish a score, but
-    // short sounds and ownership probes must not advertise a media player.
-    private readonly object _presenceLock = new();
-    private bool? _scoredPlaying;
-    private bool _publishedPlayer;
-    private int _sourceEpoch;
-    private long _lastPause = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-
-    private async Task ReportPresenceAsync()
-    {
-        if (!_seamless || State.Status != SessionStatus.Ready || CallAudio) return;
-        try
-        {
-            int epoch;
-            bool playing;
-            ValueTask<bool> score;
-            lock (_presenceLock)
-            {
-                playing = WindowsPlaying;
-                if (_scoredPlaying == playing) return;
-                _scoredPlaying = playing;
-                epoch = ++_sourceEpoch;
-                score = WriteAsync(Aap.RoutingScore(playing));
-            }
-            if (!await score.ConfigureAwait(false)) return;
-            if (playing)
-            {
-                await Task.Delay(3250, _life.Token).ConfigureAwait(false);
-                if (!WindowsPlaying || CallAudio || Native.apu_audio_intent(Address) != 3) return;
-            }
-            ValueTask<bool> update;
-            lock (_presenceLock)
-            {
-                if (epoch != _sourceEpoch || playing != WindowsPlaying || CallAudio ||
-                    _life.IsCancellationRequested || _publishedPlayer == playing) return;
-                if (!playing) _lastPause = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                _publishedPlayer = playing;
-                update = WriteAsync(Aap.NowPlaying(playing, _lastPause));
-            }
-            if (await update.ConfigureAwait(false))
-                Log.Info("route", $"Now Playing={playing}");
-        }
-        catch (OperationCanceledException) when (_life.IsCancellationRequested) { }
-        catch (Exception e) { Log.Warn("route", $"Presence update failed: {e.Message}"); }
-    }
-
-    internal (Task<nint>? Player, long MovedAt) TakeTransport() => _playback?.TakeForArrow() ?? default;
-
-    internal volatile bool PrimingPlayback;
-    internal volatile bool TakingBack;
-    private readonly bool _seamless;
-    internal readonly Handoff Handoff = new();
-    internal event Action<AapSession, ulong>? Moved;
-    internal event Action<AapSession>? LocalTakeover;
-    internal ulong ReplacedBy { get; private set; }
-
-    internal ValueTask<bool> SwitchBackAsync(ulong peer, CancellationToken ct, bool arrow = false)
+    private ValueTask<bool> SwitchBackAsync(ulong peer, CancellationToken ct, bool arrow)
     {
         byte[] request = new byte[arrow ? 10 : 9];
         if (arrow) request[9] = 1;
@@ -195,13 +164,42 @@ public sealed class AapSession : IAsyncDisposable
         return WriteMessageAsync(request, false, ct);
     }
 
-    internal async Task ConfigureReturnAsync(bool enabled)
+    private readonly SemaphoreSlim _routeSettings = new(1, 1);
+    private bool? _sentLastOnly;
+    private (bool Return, bool LastOnly)? _servicePolicy;
+
+    internal async Task ConfigureRoutingAsync()
     {
-        try { await WriteMessageAsync(new byte[] { ServicePipes.MediaReturn, enabled ? (byte)1 : (byte)0 }, false, default); }
+        if (!Routing.Enabled) return;
+        await _routeSettings.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            var settings = _settings.Get(Address);
+            var policy = (settings.AllowPlaybackReturn, settings.LastConnectedOnly);
+            if (_servicePolicy != policy)
+            {
+                await ConfigureReturnAsync(policy.AllowPlaybackReturn, policy.LastConnectedOnly).ConfigureAwait(false);
+                _servicePolicy = policy;
+            }
+            if (State.Status != SessionStatus.Ready || _sentLastOnly == settings.LastConnectedOnly) return;
+            if (await WriteAsync(Aap.SmartRoutingMode(settings.LastConnectedOnly), _life.Token).ConfigureAwait(false))
+            {
+                _sentLastOnly = settings.LastConnectedOnly;
+                Routing.SetRoutingMode(settings.LastConnectedOnly);
+                Log.Info("route", $"Sent Smart Routing mode (0x20): lastOnly={_sentLastOnly}");
+            }
+        }
+        catch (OperationCanceledException) { }
         catch (ObjectDisposedException) { }
+        catch (IOException ex) { Log.Warn("route", $"Smart Routing mode: {ex.Message}"); }
+        finally { _routeSettings.Release(); }
     }
 
-    internal event Action<AapSession, long?, bool>? RemoteLoss;
+    internal async Task ConfigureReturnAsync(bool enabled, bool lastOnly = false)
+    {
+        try { await WriteMessageAsync(new byte[] { ServicePipes.MediaReturn, lastOnly ? (byte)2 : enabled ? (byte)1 : (byte)0 }, false, default); }
+        catch (ObjectDisposedException) { }
+    }
 
     /// <summary>At most one per inbound packet or command; never raised when nothing changed.</summary>
     public event Action<DeviceChange>? Changed;
@@ -561,8 +559,8 @@ public sealed class AapSession : IAsyncDisposable
                 return true;
             }
             SetHeartRateStatus(HeartRateStatus.Off, clearReading: true);
-            return await WriteAsync(Aap.HeartRateStream(++_streamSequence, Aap.HeartRateService, 0)).ConfigureAwait(false)
-                && await WriteAsync(Aap.HeartRateStream(++_streamSequence, Aap.HeartRateLegacyService, 0)).ConfigureAwait(false);
+            return await WriteAsync(Aap.HeartRateStream(NextSequence(), Aap.HeartRateService, 0)).ConfigureAwait(false)
+                && await WriteAsync(Aap.HeartRateStream(NextSequence(), Aap.HeartRateLegacyService, 0)).ConfigureAwait(false);
         }
         finally
         {
@@ -575,6 +573,10 @@ public sealed class AapSession : IAsyncDisposable
         Log.Info("aap", $"close session {Mac.Format(Address)}");
         try
         {
+            if (_tracking != null)
+                await _tracking.Update(false, false, false, false, close: true).WaitAsync(TimeSpan.FromMilliseconds(300))
+                    .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            _endpoint?.Dispose();
             await _life.CancelAsync().ConfigureAwait(false);
             try
             {
@@ -637,18 +639,7 @@ public sealed class AapSession : IAsyncDisposable
                     int error = BinaryPrimitives.ReadInt32LittleEndian(_readBuffer.AsSpan(1));
                     if (error == Native.ErrorDeviceNotConnected)
                     {
-                        // An ACL loss is sufficient to stop the original player.
-                        // Evidence of the destination and Active eligibility are separate.
-                        long lost = Environment.TickCount64;
-                        byte marker = count == 6 ? _readBuffer[5] : (byte)0;
-                        var loss = Handoff.ClassifyLoss(marker, lost, WindowsPlaying,
-                            _seamless && State.Status == SessionStatus.Ready,
-                            State.PrimaryEar == EarStatus.InEar && State.SecondaryEar == EarStatus.InEar,
-                            _settings.Get(Address).ReconnectOnPlayback);
-                        ReplacedBy = loss.Destination;
-                        _ = _playback?.Interrupt(loss.Interrupted ? Interruption.Handoff : Interruption.LinkLost);
-                        if (loss.Interrupted || loss.RecoveryAfter != null)
-                            RemoteLoss?.Invoke(this, loss.RecoveryAfter, loss.Interrupted);
+                        Routing.LinkLost(count == 6 ? _readBuffer[5] : (byte)0);
                         Log.Warn("aap", "read: channel ended, 1167 (device not connected)");
                         return SessionEnd.LinkLost;
                     }
@@ -657,30 +648,26 @@ public sealed class AapSession : IAsyncDisposable
                 }
                 if (_readBuffer[0] == ServicePipes.ManualRoute && count == 9)
                 {
-                    ulong peer = BinaryPrimitives.ReadUInt64LittleEndian(_readBuffer.AsSpan(1));
-                    if (_seamless && DualHost && WindowsPlaying && Handoff.Manual(peer))
-                    {
-                        _ = _playback?.Interrupt(Interruption.Handoff);
-                        Moved?.Invoke(this, peer);
-                    }
+                    Routing.Manual(BinaryPrimitives.ReadUInt64LittleEndian(_readBuffer.AsSpan(1)));
                     continue;
                 }
                 if (_readBuffer[0] == ServicePipes.LocalSource && count == 2)
                 {
-                    bool started = !WindowsPlaying && _readBuffer[1] == 1;
-                    WindowsPlaying = _readBuffer[1] == 1;
-                    if (started)
-                    {
-                        _ = _playback?.Refresh();
-                        if (Handoff.ConsumeReturn() && DualHost && !PrimingPlayback)
-                            LocalTakeover?.Invoke(this);
-                    }
-                    _ = ReportPresenceAsync();
+                    Routing.Source(_readBuffer[1] == 1);
+                    RefreshTracking();
+                    continue;
+                }
+                if (_readBuffer[0] == ServicePipes.DualHost && count == 10)
+                {
+                    Route.BindPeer(BinaryPrimitives.ReadUInt64LittleEndian(_readBuffer.AsSpan(2)), _readBuffer[1] == 1);
+                    RefreshTracking();
+                    Changed?.Invoke(DeviceChange.Connection);
                     continue;
                 }
                 if (_readBuffer[0] == ServicePipes.DualHost && count == 2)
                 {
-                    DualHost = _readBuffer[1] == 1;
+                    Routing.SetDualHost(_readBuffer[1] == 1);
+                    RefreshTracking();
                     Changed?.Invoke(DeviceChange.Connection);
                     continue;
                 }
@@ -693,7 +680,8 @@ public sealed class AapSession : IAsyncDisposable
                 {
                     bool on = _readBuffer[1] != 0;
                     Volatile.Write(ref _callAudio, on);
-                    if (!on) _ = ReportPresenceAsync();
+                    RefreshTracking();
+                    if (!on) Routing.PublishPresence();
                     Log.Info("aap", $"call audio {(on ? "starting" : "ended")} on the link");
                     try
                     {
@@ -768,15 +756,7 @@ public sealed class AapSession : IAsyncDisposable
         try
         {
             var ct = _life.Token;
-            int intent = await Task.Run(() =>
-            {
-                // Consume only the previously confirmed media intent for this
-                // connection. Windows can briefly remove the original mixer
-                // session while migrating it between the two render endpoints.
-                if (TakingBack || PrimingPlayback && Native.apu_standby_route(Address, 0) == 2)
-                    return 3;
-                return Native.apu_audio_intent(Address);
-            }, ct).ConfigureAwait(false);
+            int intent = await Routing.PlaybackIntentAsync().ConfigureAwait(false);
             byte[] message = new byte[6];
             message[0] = ServicePipes.PlaybackReply;
             BinaryPrimitives.WriteInt32LittleEndian(message.AsSpan(1), id);
@@ -791,28 +771,23 @@ public sealed class AapSession : IAsyncDisposable
     private void OnPacket(ReadOnlySpan<byte> packet)
     {
         Volatile.Write(ref _lastInboundMs, Environment.TickCount64);
+        if (packet.Length > 5 && packet[4] == 0x17 && Aap.ReadMotion(packet, _tracking, Environment.TickCount64)) return;
         LogInbound(packet);
-        if (_seamless && Aap.IsSetting(packet) && packet[6] == 6)
+        if (Routing.Observe(packet, out bool changed))
         {
-            OwnsAudio = packet[7] == 1;
-            if (TakingBack) Log.Info("route", $"Switch back ownership={OwnsAudio}");
+            RefreshTracking();
+            if (changed) Changed?.Invoke(DeviceChange.Connection);
         }
-        if (_seamless && packet.Length >= 6 && packet[4] is 14 or 46)
-        {
-            ulong previous = Handoff.RemotePlaying ? Handoff.Remote : 0;
-            ulong destination = Handoff.Observe(packet, WindowsPlaying, DualHost, Environment.TickCount64);
-            if (previous != (Handoff.RemotePlaying ? Handoff.Remote : 0)) Changed?.Invoke(DeviceChange.Connection);
-            if (destination != 0)
-            {
-                _ = _playback?.Interrupt(Interruption.Handoff);
-                Moved?.Invoke(this, destination);
-            }
-        }
+        if (packet is [4, 0, 4, 0, 9, 0, Aap.RawGesturesId, var mask, 0, 0, 0])
+            _rawMask = mask;
+        if (_rawHold && Aap.LongPressLeft(packet) is bool left)
+            LongPressed?.Invoke(this, left);
         PacketReceived?.Invoke(packet);
         bool isSetting = Aap.IsSetting(packet);
         _firstPacket?.TrySetResult();
         if (isSetting)
         {
+            if (packet[6] == 0x20) Log.Info("route", $"Reported Smart Routing mode (0x20): {packet[7]}");
             _firstSetting?.TrySetResult();
         }
         if (Aap.TryParseKeys(packet, out ProximityKeys? keys))
@@ -823,6 +798,7 @@ public sealed class AapSession : IAsyncDisposable
         lock (_stateLock)
         {
             change = Aap.Apply(packet, State);
+            if (change != DeviceChange.None) RefreshTracking();
             if (change != DeviceChange.None)
             {
                 Changed?.Invoke(change);
@@ -932,7 +908,15 @@ public sealed class AapSession : IAsyncDisposable
                 return;
             }
             SetStatus(SessionStatus.Ready);
-            _ = ReportPresenceAsync();
+            await ConfigureRoutingAsync().ConfigureAwait(false);
+            _endpoint?.Watch(active =>
+            {
+                _endpointAudible = active;
+                Log.Info("motion", $"endpoint audible={active} source={WindowsPlaying} dual={DualHost} remote={Handoff.RemotePlaying} mode={_settings.Get(Address).SpatialMode} model={State.ModelNumber} call={CallAudio}");
+                RefreshTracking();
+            });
+            RefreshTracking();
+            Routing.PublishPresence();
             _ = FinishInitialReportAsync(firstSetting.Task, ct);
             if (_resumeHeartRate)
             {
@@ -957,6 +941,8 @@ public sealed class AapSession : IAsyncDisposable
                 }
             }
             await WriteStemModesOnAttachAsync(ct).ConfigureAwait(false);
+            if (_settings.Get(Address).CustomHold)
+                await SyncHoldAsync(ct).ConfigureAwait(false);
             bool earDetection = _settings.GetEarDetection(Address);
             Log.Info("aap", $"init: writing ear detection {(earDetection ? "on" : "off")}");
             if (!await SendSettingAsync(Aap.Setting(Aap.EarDetectionId, Aap.Bool(earDetection)), ct).ConfigureAwait(false))
@@ -1065,9 +1051,9 @@ public sealed class AapSession : IAsyncDisposable
         && await DelayTrue(220, ct).ConfigureAwait(false)
         && await WriteAsync(Aap.HeartRatePowerOn, ct).ConfigureAwait(false)
         && await DelayTrue(120, ct).ConfigureAwait(false)
-        && await WriteAsync(Aap.HeartRateStream(++_streamSequence, Aap.HeartRateService, HeartRatePeriodUs), ct).ConfigureAwait(false)
+        && await WriteAsync(Aap.HeartRateStream(NextSequence(), Aap.HeartRateService, HeartRatePeriodUs), ct).ConfigureAwait(false)
         && await DelayTrue(120, ct).ConfigureAwait(false)
-        && await WriteAsync(Aap.HeartRateStream(++_streamSequence, Aap.HeartRateLegacyService, HeartRatePeriodUs), ct).ConfigureAwait(false);
+        && await WriteAsync(Aap.HeartRateStream(NextSequence(), Aap.HeartRateLegacyService, HeartRatePeriodUs), ct).ConfigureAwait(false);
 
     private static async Task<bool> DelayTrue(int milliseconds, CancellationToken ct)
     {
@@ -1117,6 +1103,28 @@ public sealed class AapSession : IAsyncDisposable
                 SavePodSettings(DeviceChange.ListeningMode);
             }
         }
+    }
+
+    // 0x39 selects press types for the whole pair, not individual stems.
+    // Leave the native assignment untouched unless this host has an override.
+    internal async Task SyncHoldAsync(CancellationToken ct)
+    {
+        await _stemGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            bool enable = _settings.Get(Address).CustomHold && Aap.SupportsHold(State.ModelNumber);
+            if (enable == _rawHold) return;
+            byte mask = _rawMask;
+            bool write = enable ? (mask & 8) == 0 : _addedHoldBit;
+            if (write && !await WriteAsync(Aap.RawHold(mask, enable), ct).ConfigureAwait(false))
+            {
+                Log.Warn("aap", "Could not update long press subscription");
+                return;
+            }
+            _addedHoldBit = enable && write;
+            _rawHold = enable;
+        }
+        finally { _stemGate.Release(); }
     }
 
     // iOS writes 0x1A on every reconnect and the AirPods never report it on attach, so the stored mask is written.

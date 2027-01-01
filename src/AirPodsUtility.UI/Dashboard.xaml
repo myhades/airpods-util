@@ -3,6 +3,32 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
     <Grid x:Name="Root">
         <Grid.Resources>
+            <!-- Microsoft Fluent UI System Icons, Battery 7 (20 Regular)
+            MIT License
+
+            Copyright (c) 2020 Microsoft Corporation
+
+            Permission is hereby granted, free of charge, to any person obtaining a copy
+            of this software and associated documentation files (the "Software"), to deal
+            in the Software without restriction, including without limitation the rights
+            to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+            copies of the Software, and to permit persons to whom the Software is
+            furnished to do so, subject to the following conditions:
+
+            The above copyright notice and this permission notice shall be included in all
+            copies or substantial portions of the Software.
+
+            THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+            IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+            FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+            AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+            LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+            OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+            SOFTWARE. -->
+            <DataTemplate x:Key="BatteryMenuIcon">
+                <Path Width="18" Height="9" VerticalAlignment="Center" Stretch="Fill"
+                      Fill="{ThemeResource TextFillColorPrimaryBrush}" Data="M16 5C17.6569 5 19 6.34315 19 8C19.5523 8 20 8.44772 20 9V11C20 11.5523 19.5523 12 19 12C19 13.6569 17.6569 15 16 15H3C1.34315 15 0 13.6569 0 12V8C0 6.34315 1.34315 5 3 5H16ZM3 6C1.89543 6 1 6.89543 1 8V12C1 13.1046 1.89543 14 3 14H16C17.1046 14 18 13.1046 18 12V8C18 6.89543 17.1046 6 16 6H3ZM11.5 7C12.0523 7 12.5 7.44772 12.5 8V12C12.5 12.5523 12.0523 13 11.5 13H3C2.44772 13 2 12.5523 2 12V8C2 7.44772 2.44772 7 3 7H11.5Z"/>
+            </DataTemplate>
             <x:Double x:Key="ToggleSwitchPreContentMargin">6</x:Double>
             <x:Double x:Key="ToggleSwitchPostContentMargin">6</x:Double>
             <Style x:Key="DeviceCardStyle" TargetType="Border">
@@ -21,40 +47,60 @@
                 <SolidColorBrush x:Key="TitleBarBackButtonBackgroundDisabled" Color="Transparent"/>
             </TitleBar.Resources>
         </TitleBar>
-        <Grid Grid.Row="1">
+        <Grid Grid.Row="1" x:Name="PageHost" Opacity="0" IsHitTestVisible="False">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
-            <NavigationView x:Name="Rail" Width="200" PaneDisplayMode="Left" CompactPaneLength="48"
+            <Grid x:Name="RailHost" Width="200">
+                <Grid.Clip><RectangleGeometry x:Name="RailClip"/></Grid.Clip>
+            <NavigationView x:Name="Rail" Width="200" HorizontalAlignment="Left" PaneDisplayMode="Left" CompactPaneLength="48"
                 OpenPaneLength="200" IsPaneOpen="True" IsBackButtonVisible="Collapsed" IsSettingsVisible="False"
                 IsTitleBarAutoPaddingEnabled="False">
                 <NavigationView.Resources>
                     <SolidColorBrush x:Key="NavigationViewContentBackground" Color="Transparent"/>
                     <Thickness x:Key="NavigationViewContentGridBorderThickness">0</Thickness>
                 </NavigationView.Resources>
-                <NavigationView.MenuItems>
-                    <NavigationViewItem Content="Devices" Tag="Devices"><NavigationViewItem.Icon><FontIcon Glyph="&#xE772;"/></NavigationViewItem.Icon></NavigationViewItem>
+                <NavigationView.FooterMenuItems>
                     <NavigationViewItem Content="Hotkeys" Tag="Hotkeys"><NavigationViewItem.Icon><FontIcon Glyph="&#xE765;"/></NavigationViewItem.Icon></NavigationViewItem>
                     <NavigationViewItem Content="Settings" Tag="Settings"><NavigationViewItem.Icon><FontIcon Glyph="&#xE713;"/></NavigationViewItem.Icon></NavigationViewItem>
-                </NavigationView.MenuItems>
-                <NavigationView.FooterMenuItems>
-                    <NavigationViewItem x:Name="QuitItem" Content="Quit" SelectsOnInvoked="False">
-                        <NavigationViewItem.Icon><FontIcon Glyph="&#xE7E8;"/></NavigationViewItem.Icon>
-                    </NavigationViewItem>
                 </NavigationView.FooterMenuItems>
             </NavigationView>
+            </Grid>
             <Grid Grid.Column="1" x:Name="PageContent" Padding="24,24,0,0">
                 <Grid.RenderTransform><TranslateTransform x:Name="PageOffset"/></Grid.RenderTransform>
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
-                <InfoBar Grid.Row="0" x:Name="Notice" Margin="0,0,24,10" Visibility="Collapsed"/>
-                <ScrollViewer Grid.Row="1" x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
-                    <StackPanel x:Name="Body" Spacing="8" Padding="0,0,24,24"/>
-                </ScrollViewer>
+                <Grid Grid.Row="0" x:Name="DeviceHeader" Visibility="Collapsed" Margin="0,0,24,18">
+                    <Grid x:Name="Identity"/>
+                    <BreadcrumbBar x:Name="PathBar" VerticalAlignment="Top" Margin="-1.5,-3.5,0,0">
+                        <BreadcrumbBar.Resources>
+                            <x:Double x:Key="BreadcrumbBarItemThemeFontSize">28</x:Double>
+                            <FontWeight x:Key="BreadcrumbBarItemFontWeight">SemiBold</FontWeight>
+                            <x:Double x:Key="BreadcrumbBarChevronFontSize">14</x:Double>
+                            <Thickness x:Key="BreadcrumbBarChevronPadding">8,0</Thickness>
+                            <SolidColorBrush x:Key="BreadcrumbBarForegroundBrush" Color="{ThemeResource TextFillColorSecondary}"/>
+                            <SolidColorBrush x:Key="BreadcrumbBarNormalForegroundBrush" Color="{ThemeResource TextFillColorSecondary}"/>
+                            <SolidColorBrush x:Key="BreadcrumbBarHoverForegroundBrush" Color="{ThemeResource TextFillColorPrimary}"/>
+                        </BreadcrumbBar.Resources>
+                    </BreadcrumbBar>
+                </Grid>
+                <InfoBar Grid.Row="1" x:Name="Notice" Margin="0,0,24,10" Visibility="Collapsed"/>
+                <Grid Grid.Row="2" x:Name="Viewport">
+                    <Grid.Clip><RectangleGeometry x:Name="ViewportClip"/></Grid.Clip>
+                    <Canvas x:Name="Outgoing" IsHitTestVisible="False">
+                        <Canvas.RenderTransform><TranslateTransform x:Name="ExitOffset"/></Canvas.RenderTransform>
+                    </Canvas>
+                    <ScrollViewer x:Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
+                        <ScrollViewer.RenderTransform><TranslateTransform x:Name="SlideOffset"/></ScrollViewer.RenderTransform>
+                    </ScrollViewer>
+                </Grid>
             </Grid>
         </Grid>
+        <ProgressBar x:Name="StartupProgress" Grid.Row="1" VerticalAlignment="Top"
+                     IsIndeterminate="True" IsHitTestVisible="False"/>
     </Grid>
 </Window>

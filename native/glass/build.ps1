@@ -8,7 +8,7 @@ $env:Path = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\W
 $out = [IO.Directory]::CreateDirectory($OutDir).FullName
 Push-Location $out
 try {
-    foreach ($entry in 'Vertex','Horizontal','Geometry','Material','Pattern','Compare') {
+    foreach ($entry in 'Vertex','Prefilter','Horizontal','Geometry','Material','CloseLens','Pattern','Compare') {
         $profile = if ($entry -eq 'Vertex') { 'vs_5_0' } else { 'ps_5_0' }
         & fxc.exe /nologo /O3 /WX /T $profile /E $entry /Vn "g_$entry" /Fh "$entry.h" "$PSScriptRoot/Glass.hlsl"
         if ($LASTEXITCODE) { throw "Cannot compile $entry" }

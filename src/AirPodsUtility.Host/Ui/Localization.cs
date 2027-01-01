@@ -16,11 +16,29 @@ internal sealed class LocaleFile
 internal sealed record ResolvedLocale(string Code, Dictionary<string, string> Labels, bool Rtl)
 {
     public string Text(string key) => Labels.GetValueOrDefault(key, key);
+
+    // Keep short banner wording separate from settings labels. Fall back
+    // to the current locale before using English for an unknown locale.
+    private static readonly JsonElement Banners = LoadBanners();
+
+    private static JsonElement LoadBanners()
+    {
+        using var stream = typeof(ResolvedLocale).Assembly.GetManifestResourceStream("OverlayLabels.json")!;
+        using var doc = JsonDocument.Parse(stream);
+        return doc.RootElement.Clone();
+    }
+
+    public string Overlay(string key, string? fallback = null)
+    {
+        if (Banners.TryGetProperty(Code, out var locale) && locale.TryGetProperty(key, out var label))
+            return label.GetString()!;
+        return fallback != null ? Text(fallback) : Banners.GetProperty("en-US").GetProperty(key).GetString()!;
+    }
 }
 
 /// <summary>
-/// Locale files installed as locales\&lt;iso&gt;.json (filename = ISO code). Resolution: chosen code (or the Windows UI
-/// language for "system") -> a file with the same language subtag -> en-US -> another en-* -> any file.
+/// One resource per UI language, with the same regional aliases as tvos-suite.
+/// English is required for unsupported languages and missing labels.
 /// </summary>
 internal sealed class Localization
 {
@@ -36,7 +54,7 @@ internal sealed class Localization
     /// <summary>All installed locales by code (sorted).</summary>
     public IReadOnlyDictionary<string, LocaleFile> Files => _files;
 
-    /// <summary>Loads every readable locale file; null when there is none.</summary>
+    /// <summary>Ignore obsolete regional files left by upgrades.</summary>
     public static Localization? Load(string directory)
     {
         var files = new SortedDictionary<string, LocaleFile>(StringComparer.OrdinalIgnoreCase);
@@ -52,12 +70,14 @@ internal sealed class Localization
         }
         foreach (string path in paths)
         {
+            string name = Path.GetFileNameWithoutExtension(path);
+            if (Canonical(name) is not { } code || !code.Equals(name, StringComparison.OrdinalIgnoreCase)) continue;
             try
             {
                 using FileStream stream = File.OpenRead(path);
                 if (JsonSerializer.Deserialize(stream, LocaleJson.Default.LocaleFile) is { } file)
                 {
-                    files[Path.GetFileNameWithoutExtension(path)] = file;
+                    files[code] = file;
                 }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
@@ -66,14 +86,13 @@ internal sealed class Localization
                 Log.Warn("ui", $"locale file skipped: {path}: {e.Message}");
             }
         }
-        return files.Count == 0 ? null : new Localization(files);
+        return files.ContainsKey(Fallback) ? new Localization(files) : null;
     }
 
     /// <summary><paramref name="choice"/> = "system" or an ISO code.</summary>
     public ResolvedLocale Resolve(string choice)
     {
-        string wanted = choice == "system" ? NativeUi.UserUiLanguage() : choice;
-        string code = Pick(wanted);
+        string code = ResolveCode(choice);
         LocaleFile file = _files[code];
         var labels = new Dictionary<string, string>(file.Labels, StringComparer.Ordinal);
         if (!code.Equals(Fallback, StringComparison.OrdinalIgnoreCase) && _files.TryGetValue(Fallback, out LocaleFile? english))
@@ -83,17 +102,19 @@ internal sealed class Localization
                 labels.TryAdd(key, text);
             }
         }
-        string language = Subtag(code);
-        bool rtl = language.Equals("ar", StringComparison.OrdinalIgnoreCase) || language.Equals("he", StringComparison.OrdinalIgnoreCase)
-            || language.Equals("fa", StringComparison.OrdinalIgnoreCase) || language.Equals("ur", StringComparison.OrdinalIgnoreCase);
-        return new ResolvedLocale(code, labels, rtl);
+        return new ResolvedLocale(code, labels, Rtl: false);
     }
 
-    public IEnumerable<string> PreferredLanguages()
+    public string ResolveCode(string choice) =>
+        Match(choice == "system" ? NativeUi.UserUiLanguage() : choice) ?? Fallback;
+
+    public IEnumerable<string> PreferredLanguages(string choice = "system")
     {
         var languages = Microsoft.Win32.Registry.GetValue(
             @"HKEY_CURRENT_USER\Control Panel\International\User Profile", "Languages", null) as string[];
-        return SupportedLanguages(languages ?? [NativeUi.UserUiLanguage()]);
+        // Keep an explicit selection visible even if its old regional pack was removed.
+        var tags = languages ?? [NativeUi.UserUiLanguage()];
+        return SupportedLanguages(choice == "system" ? tags : tags.Append(ResolveCode(choice)));
     }
 
     internal IEnumerable<string> SupportedLanguages(IEnumerable<string> tags)
@@ -106,46 +127,24 @@ internal sealed class Localization
         }
     }
 
-    private string? Match(string tag)
-    {
-        if (tag.Length == 0) return null;
-        if (_files.Keys.FirstOrDefault(k => k.Equals(tag, StringComparison.OrdinalIgnoreCase)) is { } exact) return exact;
-        var parts = tag.Split('-');
-        if (parts.Length >= 3 && _files.ContainsKey($"{parts[0]}-{parts[^1]}")) return $"{parts[0]}-{parts[^1]}";
-        if (tag.StartsWith("zh-Hant", StringComparison.OrdinalIgnoreCase) && _files.ContainsKey("zh-TW")) return "zh-TW";
-        return FirstWithLanguage(Subtag(tag));
-    }
+    private string? Match(string tag) =>
+        Canonical(tag) is { } code && _files.ContainsKey(code) ? code : null;
 
-    private string Pick(string wanted)
+    private static string? Canonical(string tag)
     {
-        if (Match(wanted) is { } code) return code;
-        if (_files.ContainsKey(Fallback))
+        var parts = tag.ToLowerInvariant().Split('-', '_');
+        return parts[0] switch
         {
-            return Fallback;
-        }
-        if (FirstWithLanguage("en") is { } english)
-        {
-            return english;
-        }
-        return _files.Keys.First();
-    }
-
-    private string? FirstWithLanguage(string language)
-    {
-        foreach (string code in _files.Keys)
-        {
-            if (Subtag(code).Equals(language, StringComparison.OrdinalIgnoreCase))
-            {
-                return code;
-            }
-        }
-        return null;
-    }
-
-    private static string Subtag(string code)
-    {
-        int dash = code.IndexOf('-');
-        return dash < 0 ? code : code[..dash];
+            "en" => Fallback,
+            "de" => "de-DE",
+            "es" => "es-ES",
+            "fr" => "fr-FR",
+            "ja" => "ja-JP",
+            "zh" when parts.Contains("hans") => "zh-CN",
+            "zh" when parts.Any(p => p is "hant" or "tw" or "hk" or "mo") => "zh-TW",
+            "zh" => "zh-CN",
+            _ => null
+        };
     }
 }
 

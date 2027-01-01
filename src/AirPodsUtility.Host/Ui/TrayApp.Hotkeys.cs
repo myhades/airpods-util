@@ -55,11 +55,28 @@ internal sealed partial class TrayApp
                     break;
                 default:
                     if (setting.StartsWith("connection:", StringComparison.Ordinal) && Mac.TryParse(setting.AsSpan(11), out ulong address))
-                        await ConnectionAsync(address, group);
+                    {
+                        _quietActions.Remove(address);
+                        await _coordinator.RequestAsync(address, Hotkeys.IsToggle(group),
+                            group[0].EndsWith(".on", StringComparison.Ordinal));
+                    }
                     break;
             }
         }
     }
+
+    private void OnLongPressed(AapSession pair, bool left) => _ui.Post(async _ =>
+    {
+        if (_exiting || _session != pair || _connections.Session != pair || pair.Handoff.RemotePlaying) return;
+        var host = _settings.Get(pair.Address);
+        if (!host.CustomHold) return;
+        if (left ? host.LeftHoldConversation : host.RightHoldConversation)
+        {
+            if (pair.State.ConversationAwareness is bool on)
+                await RunCommandAsync((x, ct) => x.SetConversationAwarenessAsync(!on, ct), Dirty.Settings, toast: false);
+        }
+        else if (pair.State.ListeningMode.HasValue) await NoiseAsync("noise.cycle");
+    }, null);
 
     // ---- Noise control ----
 
@@ -184,61 +201,6 @@ internal sealed partial class TrayApp
         if (target == current) target = _micPrevious is { } previous && previous != current ? previous : next;
         await ApplyHostSettingsAsync(session.Address, h => h with { MicMode = target }, toast: false);
         SendHostSettings(session.Address);
-    }
-
-    private readonly HashSet<ulong> _probing = [];
-
-    private async Task ConnectionAsync(ulong address, List<string> group)
-    {
-        _quietActions.Remove(address);
-        long deadline = NewDeadline();
-        if (Find(address) == null) return;
-        bool attached = _connections.ShownSession?.Address == address;
-        bool connected = attached && _connectedAddress == address;
-        bool pending = _connecting.Contains(address) ||
-            _offerByAddress.TryGetValue(address, out var offer) && offer.State == OfferState.Connecting;
-        bool toggle = Hotkeys.IsToggle(group);
-        bool connect = toggle ? !connected : group[0].EndsWith(".on", StringComparison.Ordinal);
-        if ((toggle || connect) && PromoteReturn(address)) return;
-        if (pending && toggle) return;
-        if (!pending && attached && (toggle || connect) &&
-            _connections.Session is { State.Status: SessionStatus.Ready, State.BudRoleSeen: true } pair &&
-            pair.Address == address)
-        {
-            if (!_probing.Add(address)) return;
-            bool live;
-            long last = pair.LastInboundMs;
-            try { live = await pair.ProbeAsync(); }
-            finally { _probing.Remove(address); }
-            if (_exiting || _connecting.Contains(address)) return;
-            if (_connections.Session != pair && _connections.Session != null) return;
-            Log.Info("ui", $"connection probe: replied={live}");
-            if (!live && pair.LastInboundMs == last)
-            {
-                await ConnectCoreAsync(address, (pair, last), deadline: deadline);
-                return;
-            }
-            if (_connections.Session != pair) return;
-        }
-        if (toggle && attached && !pending)
-        {
-            using var budget = new CancellationTokenSource(Remaining(deadline));
-            bool? ready;
-            try { ready = await _connections.Playback.ReadAsync(address, budget.Token); }
-            catch (OperationCanceledException) { return; }
-            if (Remaining(deadline) == 0) return;
-            if (ready != true ||
-                !connected || _connections.Session is { Handoff.Remote: > 0 } remote &&
-                (remote.Handoff.RemotePlaying || !remote.OwnsAudio) ||
-                Native.apu_standby_route(address, 0) != 1)
-            {
-                await TakeBackAsync(address, deadline: deadline);
-                return;
-            }
-        }
-        if (connect && !connected && !pending) await ConnectCoreAsync(address, deadline: deadline);
-        else if (!connect && pending) Cancel(address);
-        else if (!connect && attached) Disconnect(address, reconnect: false);
     }
 
     // Called from Flush: remembers the attached pair's previous listening and mic mode.

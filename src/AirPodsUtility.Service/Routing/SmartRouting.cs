@@ -34,9 +34,16 @@ internal static partial class SmartRouting
     private static string Address(ulong address) =>
         string.Join(":", Enumerable.Range(0, 6).Select(i => ((byte)(address >> (40 - 8 * i))).ToString("X2")));
 
-    internal static byte[] Identity(ulong local, ulong peer, int idleSeconds, bool mac = false, bool playing = true) =>
-        Frame(peer, ("btName", mac ? "Mac" : "Windows"), ("btAddress", Address(local)), ("newTipi", true),
-            ("idleTime", Math.Clamp(idleSeconds, 0, 65535)), ("nearbyAudioScore", playing && idleSeconds == 0 ? 6 : 2));
+    internal static byte[] Identity(ulong local, ulong peer, int idleSeconds, bool mac, byte score, bool initial = true)
+    {
+        string name = mac ? "Mac" : "Windows";
+        int idle = Math.Clamp(idleSeconds, 0, 65535);
+        return initial
+            ? Frame(peer, ("btName", name), ("btAddress", Address(local)), ("newTipi", true),
+                ("idleTime", idle), ("nearbyAudioScore", (int)score))
+            : Frame(peer, ("btName", name), ("btAddress", Address(local)),
+                ("idleTime", idle), ("nearbyAudioScore", (int)score));
+    }
 
     internal static byte[] Playback(ulong local, ulong peer, bool playing, bool mac = false) =>
         Frame(peer, ("btName", mac ? "Mac" : "Windows"), ("btAddress", Address(local)),

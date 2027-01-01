@@ -45,6 +45,23 @@ internal sealed unsafe class BluetoothLink : IDisposable
         Log.Info("link", $"start: radio notify={_radioClassNotify != 0}, AAP service device notify={_deviceInstanceNotify != 0}");
     }
 
+    internal object? CurrentLink(ulong address)
+    {
+        lock (_lock) return _devices.GetValueOrDefault(address)?.Link;
+    }
+
+    // The service saw the ACL disconnect before ending AAP with 1167.
+    // A later radio notification is a duplicate, unless the peer reconnected.
+    internal void ReportLinkLost(ulong address, object? link)
+    {
+        lock (_lock)
+        {
+            if (!_devices.TryGetValue(address, out var entry) || !entry.End(link)) return;
+        }
+        Log.Info("link", $"Service confirmed ACL loss for {Mac.Format(address)}");
+        LinkChanged?.Invoke(address, false);
+    }
+
     public bool IsUp(ulong address)
     {
         lock (_lock)
@@ -372,12 +389,27 @@ internal sealed unsafe class BluetoothLink : IDisposable
             System.Globalization.NumberStyles.HexNumber, null, out ushort id) ? id : (ushort)0;
     }
 
-    private sealed class Entry(string instanceId, string name)
+    internal class LinkLifetime
+    {
+        public object? Link { get; private set; }
+        public bool Up
+        {
+            get => Link != null;
+            set => Link = value ? Link ?? new object() : null;
+        }
+        internal bool End(object? expected)
+        {
+            if (expected == null || Link != expected) return false;
+            Up = false;
+            return true;
+        }
+    }
+
+    private sealed class Entry(string instanceId, string name) : LinkLifetime
     {
         // Present AAP service devnodes of the device (one per radio it is paired on).
         public HashSet<string> InstanceIds { get; } = new(StringComparer.OrdinalIgnoreCase) { instanceId };
         public string Name { get; } = name;
         public ushort ProductId { get; } = AppleProductId(instanceId);
-        public bool Up { get; set; }
     }
 }

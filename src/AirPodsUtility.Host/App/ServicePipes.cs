@@ -39,7 +39,11 @@ internal static partial class ServicePipes
     public const byte ServiceStateMessage = 0x20;
     public const byte ServiceRetryMessage = 0x21;
     public const byte SetHdVoiceMessage = 0x27;
+    public const byte IncomingSetupMessage = 0x2B;
+    public const byte AudioLatencyMessage = 0x2C;
+    public const byte SetStartupGuardMessage = 0x2A;
     public const byte SetSeamlessMessage = 0x28;
+    public const byte RepairRenderMessage = 0x29;
 
     private const int ErrorInvalidData = 13;
     private const int ErrorBrokenPipe = 109;
@@ -53,7 +57,8 @@ internal static partial class ServicePipes
     private const uint FileFlagOverlapped = 0x40000000 | 0x00100000 /* SECURITY_SQOS_PRESENT */ | 0x00010000 /* SECURITY_IDENTIFICATION */;
     private const int ErrorAccessDenied = 5;
     private const uint BusyWaitMs = 2000;
-    // The service replies within 10 s; this only guards against a stuck service.
+    // Includes waiting for Windows link security. The 10 s channel deadline
+    // starts when the service actually sends the L2CAP request.
     private static readonly TimeSpan AapReplyTimeout = TimeSpan.FromSeconds(15);
 
     /// <summary>Opens the pipe in message mode; null with the Win32 error (2 = no such pipe, 231 = busy after 2 s).</summary>

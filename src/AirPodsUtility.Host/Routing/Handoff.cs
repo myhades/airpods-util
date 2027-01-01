@@ -14,7 +14,11 @@ internal sealed class Handoff
     // The local source report and explicit ownership confirmation may
     // arrive in either order. Announce only the first one per handoff.
     private int _returnPending;
+    internal bool ReturnPending => Volatile.Read(ref _returnPending) != 0;
     internal bool ConsumeReturn() => Interlocked.Exchange(ref _returnPending, 0) != 0;
+    // A confirmed move may have arrived before the final link-loss frame.
+    // Preserve that arrow without inventing a second move or rearming it.
+    internal ulong ReturnPeer(ulong replacement) => replacement != 0 ? replacement : ReturnPending ? Remote : 0;
     public bool RemotePlaying => _active && Remote != 0;
     private volatile bool _active;
     public ulong Remote => (ulong)Volatile.Read(ref _remote);

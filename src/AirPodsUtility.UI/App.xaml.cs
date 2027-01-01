@@ -40,28 +40,50 @@ public partial class App : Application
             Exit();
             return;
         }
+        // The tray can prepare its snapshot while WinUI constructs the window.
+        bool main = mode == "--main" && !Capture;
+        var queue = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        var layout = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (main) ReadMessages();
         _window = mode == "--main" ? new Dashboard() : new Banner();
-        var queue = _window.DispatcherQueue;
-        if (Capture || _window is Banner)
+        if (main)
+        {
+            _window.Activate();
+            queue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () => layout.TrySetResult());
+        }
+        else
         {
             _window.AppWindow.IsShownInSwitchers = false;
             int cloak = 1;
             Marshal.ThrowExceptionForHR(DwmSetWindowAttribute(WindowNative.GetWindowHandle(_window), 13, ref cloak, 4));
             _window.AppWindow.Move(new(-16000, -16000));
+            layout.SetResult();
+            ReadMessages();
         }
-        Send(new { type = "ready" });
-        _ = Task.Run(async () =>
+
+        void ReadMessages() => _ = Task.Run(async () =>
         {
             try
             {
+                Output.WriteLine(JsonSerializer.Serialize(new { type = "ready" }));
                 using var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
                 while (await input.ReadLineAsync() is { } line)
                 {
-                    if (JsonNode.Parse(line) is JsonObject message)
-                        queue.TryEnqueue(() => Receive(message));
+                    if (JsonNode.Parse(line) is not JsonObject message) continue;
+                    // A fresh dashboard activates itself. Do not let the tray¡¯s initial
+                    // activate command block reading the snapshot on the same pipe.
+                    if (main && !layout.Task.IsCompleted && message.S("type") == "activate") continue;
+                    // Keep the first snapshot and all subsequent updates in pipe order.
+                    await layout.Task;
+                    queue.TryEnqueue(() => Receive(message));
                 }
             }
-            finally { queue.TryEnqueue(() => _window.Close()); }
+            catch (IOException) { /* Tray closed its pipe during startup or shutdown. */ }
+            finally
+            {
+                await layout.Task;
+                queue.TryEnqueue(() => _window?.Close());
+            }
         });
     }
 
@@ -69,12 +91,12 @@ public partial class App : Application
     {
         if (Capture && message.S("type") == "capture")
         {
-            await Task.Delay(350);
             int width, height;
             byte[] pixels;
-            if (_window is Banner hud) (width, height, pixels) = hud.Snapshot();
+            if (_window is Banner hud) (width, height, pixels) = await hud.SnapshotAsync();
             else
             {
+                await Task.Delay(350);
                 var bitmap = new RenderTargetBitmap();
                 await bitmap.RenderAsync(_window!.Content);
                 pixels = (await bitmap.GetPixelsAsync()).ToArray();

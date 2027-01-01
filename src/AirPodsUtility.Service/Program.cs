@@ -79,6 +79,7 @@ internal sealed class AirPodsUtilityService : ServiceBase
     {
         Timing.BeginPeriod();
         Log.Info("service", $"start, version {typeof(AirPodsUtilityService).Assembly.GetName().Version}");
+        EldOutput.Initialize();
         _engine = new Engine();
         _engine.Start();
     }

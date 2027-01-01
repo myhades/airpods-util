@@ -16,6 +16,7 @@ internal sealed class PageMessage
 {
     public string Type { get; set; } = "";
     public string? Id { get; set; }
+    public int Serial { get; set; }
     public string? Mode { get; set; }
     public string? Name { get; set; }
     public string? Side { get; set; }
@@ -152,22 +153,6 @@ internal sealed class MessageWriter
     public static void WriteSettingFields(Utf8JsonWriter w, DeviceState s)
     {
         WriteSettingFields(w, Shown(s), s.EarDetection, s.AllowOff, s.MicSide);
-        w.WriteString("serial", s.Serial);
-        w.WriteString("firmware", s.Firmware);
-        WriteBool(w, "sleep", s.SleepDetection);
-        WriteBool(w, "chargeLimit", s.ChargeLimit);
-        WriteBool(w, "swipe", s.Swipe);
-        WriteNumber(w, "interval", s.SwipeInterval);
-        WriteBool(w, "muteTwice", s.MuteTwice);
-        if (s.Equalizer is { } eq)
-        {
-            w.WriteStartObject("eq");
-            w.WriteBoolean("enabled", eq.Enabled);
-            w.WriteNumber("low", eq.Low);
-            w.WriteNumber("mid", eq.Mid);
-            w.WriteNumber("high", eq.High);
-            w.WriteEndObject();
-        }
     }
 
     private static void WriteSettingFields(Utf8JsonWriter w, PodSettings pod, bool? earDetection, bool? allowOff, MicSide? micSide)
@@ -183,7 +168,24 @@ internal sealed class MessageWriter
         WriteNumber(w, "toneVolume", pod.ToneVolume);
         WriteBool(w, "hearingAidEnrolled", pod.HearingAidEnrolled);
         w.WriteBoolean("hearingAidEnabled", pod.HearingAidEnabled);
+        w.WriteString("serial", pod.Serial);
+        w.WriteString("firmware", pod.Firmware);
+        WriteBool(w, "sleep", pod.SleepDetection);
+        WriteBool(w, "chargeLimit", pod.ChargeLimit);
+        WriteBool(w, "swipe", pod.Swipe);
+        WriteNumber(w, "interval", pod.SwipeInterval);
+        WriteBool(w, "muteTwice", pod.MuteTwice);
+        if (pod.Equalizer is { } eq)
+        {
+            w.WriteStartObject("eq");
+            w.WriteBoolean("enabled", eq.Enabled);
+            w.WriteNumber("low", eq.Low);
+            w.WriteNumber("mid", eq.Mid);
+            w.WriteNumber("high", eq.High);
+            w.WriteEndObject();
+        }
     }
+
 
     // Pod-saved settings to show: while checking, the remembered value for each one not reported yet (display only,
     // the session acts on DeviceState alone); afterwards only what the device reported.
@@ -230,9 +232,12 @@ internal sealed class MessageWriter
     {
         w.WriteStartObject("host");
         w.WriteBoolean("chargingNotifications", host.ChargingNotifications);
+        w.WriteBoolean("leftHoldConversation", host.LeftHoldConversation);
+        w.WriteBoolean("rightHoldConversation", host.RightHoldConversation);
+        w.WriteBoolean("lastConnectedOnly", host.LastConnectedOnly);
         w.WriteBoolean("reconnectOnPlayback", host.ReconnectOnPlayback);
         w.WriteBoolean("disableHandsFree", host.DisableHandsFree);
-        w.WriteBoolean("lowLatency", host.LowLatency);
+        w.WriteString("spatialMode", host.SpatialMode);
         w.WriteBoolean("lowLatencyMic", host.LowLatencyMic);
         w.WriteString("micMode", Camel(host.MicMode));
         w.WriteNumber("duckPercent", host.DuckPercent);
@@ -296,12 +301,16 @@ internal sealed class MessageWriter
         w.WriteString("name", d.Name);
         w.WriteString("model", model.Name);
         w.WriteString("number", d.ModelNumber);
+        w.WriteBoolean("stemActions", Aap.SupportsHold(d.ModelNumber));
+        w.WriteString("audioLatency", SpatialEndpoint.Latency(d.Address));
+        w.WriteBoolean("spatial", d.ModelNumber == "A3065" && SpatialEndpoint.Installed(d.Address));
         w.WriteString("art", model.Art);
         WriteCaps(w, d.Capabilities, d.ModelNumber);
         w.WriteString("conn", conn);
         if (playingOn != null) w.WriteString("playingOn", playingOn);
         var routing = HostSettings.SeamlessMode(d.Address);
         w.WriteBoolean("seamless", routing != null);
+        w.WriteBoolean("startupGuard", routing == "Apple" || (routing == "Observe" && HostSettings.StartupGuard(d.Address)));
         w.WriteBoolean("seamlessOff", routing == "Observe");
         w.WriteBoolean("hasKeys", d.HasKeys);
         if (batteries is { } b)

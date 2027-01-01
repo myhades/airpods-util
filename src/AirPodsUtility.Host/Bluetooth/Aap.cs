@@ -8,11 +8,14 @@ namespace AirPodsUtility.Host.Core;
 public sealed record ProximityKeys(byte[] Irk, byte[] EncKey);
 
 /// <summary>AAP packet bytes and the inbound parser.</summary>
-internal static class Aap
+internal static partial class Aap
 {
     // 0x44 carries a length-prefixed host update, separate from peer relays.
-    internal static byte[] RoutingScore(bool playing) =>
-        [4,0,4,0,0x44,0,4,0,2,0,3, playing ? (byte)6 : (byte)2];
+    // Per host. macOS sends Smart Routing mode (0x20), not AllowAutoConnect (0x36).
+    internal static byte[] SmartRoutingMode(bool lastOnly) => Setting(0x20, Bool(!lastOnly));
+
+    internal static byte[] RoutingScore(byte activity, bool lastOnly = false) =>
+        [4,0,4,0,0x44,0,4,0,2,0,3, lastOnly ? (byte)8 : activity];
 
     internal static byte[] NowPlaying(bool playing, long lastPause)
     {
@@ -22,7 +25,7 @@ internal static class Aap
     }
 
     // Control-setting ids (opcode 0x09).
-    internal const byte SwipeIntervalId = 0x23, CallId = 0x24, SwipeId = 0x25, SleepId = 0x35, ChargeLimitId = 0x3B;
+    internal const byte SwipeIntervalId = 0x23, CallId = 0x24, SwipeId = 0x25, SleepId = 0x35, RawGesturesId = 0x39, ChargeLimitId = 0x3B;
 
     internal static byte[]? Rename(string name)
     {
@@ -111,6 +114,19 @@ internal static class Aap
         (byte)periodUs, (byte)(periodUs >> 8), (byte)(periodUs >> 16), (byte)(periodUs >> 24),
     ];
 
+    internal static bool SupportsHold(string? number) => Models.FromModelNumber(number)?.Name is
+        "AirPods Pro 2" or "AirPods Pro 3" or "AirPods 4 (ANC)" or "AirPods 5";
+
+    internal static bool? LongPressLeft(ReadOnlySpan<byte> packet) => packet switch
+    {
+        [4, 0, 4, 0, 0x19, 0, 8, 1] => true,
+        [4, 0, 4, 0, 0x19, 0, 8, 2] => false,
+        _ => null
+    };
+
+    internal static byte[] RawHold(byte mask, bool enable) =>
+        Setting(RawGesturesId, (byte)(enable ? mask | 8 : mask & ~8));
+
     /// <summary>True for a 0x09 control-setting packet.</summary>
     public static bool IsSetting(ReadOnlySpan<byte> p) =>
         p.Length >= 8 && BinaryPrimitives.ReadUInt32LittleEndian(p) == Header && p[4] == 0x09 && p[5] == 0x00;
@@ -158,7 +174,7 @@ internal static class Aap
                 {
                     return DeviceChange.None;
                 }
-                state.ConversationLevel = p[9];
+                state.ReportConversation(p[9]);
                 return DeviceChange.ConversationLevel;
             case 0x53:
                 return IsMediaAssistRecord(p)

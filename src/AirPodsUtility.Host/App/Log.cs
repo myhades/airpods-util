@@ -5,16 +5,25 @@ using System.Text;
 namespace AirPodsUtility.Host.Core;
 
 /// <summary>
-/// Always-on diagnostic log in %LOCALAPPDATA%\AirPodsUtility\logs, batched by a background thread and capped at 100 MB.
+/// Configurable diagnostic log in %LOCALAPPDATA%\AirPodsUtility\logs, batched by a background thread and capped at 100 MB.
 /// Never throws: entries that cannot be written are dropped.
 /// </summary>
 internal static class Log
 {
+    private static volatile Level _minimum = Level.Info;
+    public static void SetLevel(string value) => _minimum = value switch
+    {
+        "debug" => Level.Debug, "warning" => Level.Warn, "error" => Level.Error,
+        "off" => Level.Off, _ => Level.Info
+    };
+
     private enum Level : byte
     {
+        Debug,
         Info,
         Warn,
         Error,
+        Off,
         Rx,
         Tx,
     }
@@ -28,7 +37,7 @@ internal static class Log
     // Set after every enqueue; an entry added during a drain leaves it set, so the next round writes it.
     private static readonly AutoResetEvent Pending = new(initialState: false);
     private static readonly Lock WriteLock = new();
-    private static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AirPodsUtility", "logs");
+    internal static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AirPodsUtility", "logs");
     private static readonly string FilePath = Path.Combine(Folder, "airpods-util.log");
 
     // Under WriteLock.
@@ -40,6 +49,8 @@ internal static class Log
         thread.Start();
     }
 
+    public static void Debug(string category, string message) => Add(Level.Debug, category, message);
+
     public static void Info(string category, string message) => Add(Level.Info, category, message);
 
     public static void Warn(string category, string message) => Add(Level.Warn, category, message);
@@ -47,8 +58,11 @@ internal static class Log
     public static void Error(string category, string message, Exception? ex = null) =>
         Add(Level.Error, category, ex is null ? message : message + " | " + ex);
 
-    public static void Packet(bool outbound, ReadOnlySpan<byte> packet) =>
-        Add(outbound ? Level.Tx : Level.Rx, "aap", Convert.ToHexString(packet));
+    public static void Packet(bool outbound, ReadOnlySpan<byte> packet)
+    {
+        if (_minimum == Level.Debug)
+            Add(outbound ? Level.Tx : Level.Rx, "aap", Convert.ToHexString(packet));
+    }
 
     /// <summary>Writes all queued entries now; for exit and fatal exceptions.</summary>
     public static void Flush()
@@ -61,6 +75,7 @@ internal static class Log
 
     private static void Add(Level level, string category, string message)
     {
+        if ((level is Level.Tx or Level.Rx ? Level.Debug : level) < _minimum) return;
         Queue.Enqueue(new Entry(DateTime.UtcNow.Ticks, Environment.CurrentManagedThreadId, level, category, message));
         Pending.Set();
     }
@@ -101,6 +116,7 @@ internal static class Log
                 writer.Write("] ");
                 writer.Write(entry.Level switch
                 {
+                    Level.Debug => "DEBUG ",
                     Level.Info => "INFO ",
                     Level.Warn => "WARN ",
                     Level.Error => "ERROR ",

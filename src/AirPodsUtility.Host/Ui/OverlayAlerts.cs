@@ -22,7 +22,7 @@ internal sealed class ListeningAlert
         var previous = _last;
         _last = mode; // Suppressed changes still advance the baseline.
         if (previous == null || previous == mode) return false;
-        _pending = max || Stable(state, now) ? mode : null;
+        _pending = !ConversationTransition(state, now) && (max || Stable(state, now)) ? mode : null;
         return _pending.HasValue;
     }
 
@@ -31,8 +31,14 @@ internal sealed class ListeningAlert
         var mode = _pending;
         _pending = null;
         return state.Status == SessionStatus.Ready && mode == state.ListeningMode &&
-            (max || Stable(state, now)) ? mode : null;
+            !ConversationTransition(state, now) && (max || Stable(state, now)) ? mode : null;
     }
+
+    // A restoration report can arrive on either side of the mode packet.
+    // Reuse the existing notification coalescing interval, without delaying audio.
+    private static bool ConversationTransition(DeviceState state, long now) =>
+        !state.ListeningModeRequestedHere && (state.ConversationActive ||
+            (state.ConversationEndedAt >= 0 && now - state.ConversationEndedAt is >= 0 and <= DelayMs));
 
     private static bool Stable(DeviceState state, long now) =>
         !state.EarInMotion && state.PrimaryEar == EarStatus.InEar && state.SecondaryEar == EarStatus.InEar &&

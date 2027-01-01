@@ -464,6 +464,11 @@ internal sealed class Engine
     }
 
 
+    internal bool TakeIncomingSetup(ulong address) => _hci.TakeIncomingSetup(address);
+
+    internal Task<bool> RepairRenderAsync(ulong address, long timestamp, CancellationToken stop) =>
+        _hci.RepairRenderAsync(address, timestamp, stop);
+
     public void SetHdVoice(ulong address, bool on)
     {
         if (HdVoiceOn(address) == on)

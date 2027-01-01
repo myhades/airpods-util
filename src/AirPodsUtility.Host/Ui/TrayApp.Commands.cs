@@ -12,21 +12,10 @@ namespace AirPodsUtility.Host.Ui;
 // Commands from the main page.
 internal sealed partial class TrayApp
 {
-    private static long NewDeadline() => Environment.TickCount64 + MediaReturnCycle.TimeoutMs;
-    private static int Remaining(long deadline) =>
-        (int)Math.Clamp(deadline - Environment.TickCount64, 0, MediaReturnCycle.TimeoutMs);
     private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan HandsFreeDropTimeout = TimeSpan.FromSeconds(5);
 
-    // User-initiated connects in progress, their cancel sources and cancel requests.
-    private readonly HashSet<ulong> _connecting = [];
-    private readonly Dictionary<ulong, CancellationTokenSource> _connectCancels = [];
-    private readonly HashSet<ulong> _cancelled = [];
     private readonly Dictionary<ulong, int> _handsFreeApplying = [];
-    // Link-up and attach waits of user connects, completed from core threads.
-    private readonly Lock _linkLock = new();
-    private readonly Dictionary<ulong, TaskCompletionSource> _linkWaits = [];
-    private readonly Dictionary<ulong, TaskCompletionSource> _attachWaits = [];
 
     private void OnMainMessage(NativeView pane, PageMessage m)
     {
@@ -34,8 +23,24 @@ internal sealed partial class TrayApp
         {
             return;
         }
-        Log.Info("ui", "main command " + Describe(m));
+        if (m.Type == "readVolume") Log.Debug("ui", "main command readVolume");
+        else Log.Info("ui", "main command " + Describe(m));
         ulong id = Mac.TryParse(m.Id, out ulong address) ? address : 0;
+        if (m.Type == "deviceHome")
+        {
+            _deviceHome = id;
+            if (id != 0)
+            {
+                if (_session?.Address == id) _listeningTimer.Stop();
+                if (_standbyBanner && _connectingBanner == id) return;
+                if (_connectingBanner == id) _connectingBanner = 0;
+                var w = _writer.Begin("dismissHome");
+                w.WriteString("id", Mac.Format(id));
+                _overlay?.Post(_writer.End());
+            }
+            else SyncConnecting();
+            return;
+        }
         // Delayed slider commits may arrive after the user switched pairs.
         if (m.Type is "setListeningMode" or "setToggle" or "setToneVolume" or "setHeartRate" or "setHearingAid"
             or "rename" or "setEqualizer" or "setInterval" or "setMicSide" or "setPressSpeed" or "setHoldDuration" or "setStemModes")
@@ -76,18 +81,18 @@ internal sealed partial class TrayApp
                 break;
             case "connect" when id != 0:
                 QuietAction(id, "connected");
-                Connect(id);
+                _coordinator.Connect(id);
                 break;
             case "cancel" when id != 0:
-                Cancel(id);
+                _coordinator.Cancel(id);
                 break;
             case "disconnect" when id != 0:
                 QuietAction(id, "disconnected");
-                Disconnect(id, reconnect: false);
+                _coordinator.Disconnect(id, reconnect: false);
                 break;
             case "reconnect" when id != 0:
                 QuietAction(id, "connected");
-                Disconnect(id, reconnect: true);
+                _coordinator.Disconnect(id, reconnect: true);
                 break;
             case "setListeningMode" when MessageWriter.TryParse(m.Mode, out ListeningMode mode):
                 RunCommand((s, ct) => s.SetListeningModeAsync(mode, ct), Dirty.ListeningMode);
@@ -159,12 +164,30 @@ internal sealed partial class TrayApp
                 ApplyTrayVisibility();
                 break;
             case "previewOverlay":
-                ShowStatus(_session, "connected", Text("status.connected"), preview: true);
+                ShowStatus(_session, "connected", ConnectedText, preview: true);
                 break;
             case "setOverlay" when m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
                 SavePrefs(_prefs with { OverlayDisabled = !m.Value.GetBoolean() });
                 if (_prefs.Overlay) { EnsureOverlay(); SyncConnecting(); }
                 else DestroyOverlay();
+                break;
+            case "openLogs":
+                try
+                {
+                    Directory.CreateDirectory(Log.Folder);
+                    Log.Flush();
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(Log.Folder) { UseShellExecute = true });
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+                {
+                    Log.Warn("ui", $"Opening logs failed: {ex.Message}");
+                    SendToast("logsUnavailable", 0);
+                }
+                break;
+            case "setLogLevel" when m.Value.ValueKind == JsonValueKind.String &&
+                m.Value.GetString() is "debug" or "info" or "warning" or "error" or "off":
+                Log.SetLevel(m.Value.GetString()!);
+                SavePrefs(_prefs with { LogLevel = m.Value.GetString()! });
                 break;
             case "setExtraConnections" when m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
                 SavePrefs(_prefs with { ExtraConnectionsDisabled = !m.Value.GetBoolean() });
@@ -188,7 +211,7 @@ internal sealed partial class TrayApp
                 _service.Retry();
                 break;
             case "restartApplication":
-                if (!_exiting && _locales.Resolve(_prefs.Language).Code != _locale.Code)
+                if (!_exiting && _locales.ResolveCode(_prefs.Language) != _locale.Code)
                 {
                     RestartRequested = true;
                     Exit();
@@ -224,190 +247,6 @@ internal sealed partial class TrayApp
 
     // ---- Connect / disconnect (user actions and the selected dual-host media return) ----
 
-    private async void Connect(ulong address)
-    {
-        if (await ConnectCoreAsync(address) is { } failure)
-        {
-            _quietActions.Remove(address);
-            SendToast(failure, address);
-        }
-    }
-
-    // The toast id of the failure, or null (connected, cancelled or already connecting).
-    private async Task<string?> ConnectCoreAsync(ulong address, (AapSession Pair, long Stamp)? silent = null, bool mediaReturn = false,
-        long? deadline = null)
-    {
-        long until = deadline ?? NewDeadline();
-        if (!mediaReturn && PromoteReturn(address)) return null;
-        if (Remaining(until) == 0) return "connectFailed";
-        if (!mediaReturn) CancelMediaReturn();
-        if (!_connecting.Add(address))
-        {
-            Log.Info("ui", $"connect {Mac.Format(address)}: already connecting");
-            return null;
-        }
-        using var cancel = new CancellationTokenSource(Remaining(until));
-        _connectCancels[address] = cancel;
-        var ct = cancel.Token;
-        _cancelled.Remove(address);
-        SyncConnecting();
-        SendDevices();
-        LogConn();
-        string? failure = null;
-        bool cancelled;
-        try
-        {
-            if (silent is { } stale && !await WaitForStaleLinkAsync(stale.Pair, stale.Stamp, ct)) return null;
-            // Right after a Disconnect, Windows may still be dropping the link; joining that link would end
-            // disconnected, so wait for the disconnect to finish first.
-            Task pending = _connections.DisconnectFinished(address);
-            if (!pending.IsCompleted)
-            {
-                Log.Info("ui", $"connect {Mac.Format(address)}: waiting for the disconnect still under way");
-                await pending.WaitAsync(ct);
-            }
-            if (_exiting || _cancelled.Contains(address)) return null;
-            if (!mediaReturn && _offerByAddress.TryGetValue(address, out NearbyOffer? offer) && offer.State is OfferState.Offer or OfferState.Failed)
-            {
-                Log.Info("ui", $"connect {Mac.Format(address)}: through the nearby offer ({offer.State})");
-                if (!await _nearby.ConnectAsync(address, ct).WaitAsync(ct)) failure = "connectFailed";
-            }
-            else if (Find(address) is not { LinkUp: true } && Native.GetInterfaces(Native.RadioInterface).Count == 0)
-            {
-                failure = "bluetoothOff";
-            }
-            else if (!await ConnectAudioAsync(address, mediaReturn, ct))
-            {
-                failure = "connectFailed";
-            }
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            failure = "connectFailed";
-        }
-        finally
-        {
-            _connectCancels.Remove(address);
-            _connecting.Remove(address);
-            UpdateStandby(_connections.ShownSession);
-            cancelled = _cancelled.Remove(address);
-            SyncConnecting();
-            _connections.Playback.Notify();
-            SendDevices();
-        }
-        Log.Info("ui", $"connect {Mac.Format(address)}: done, failure={failure ?? "none"}, cancelled={cancelled}, session={(_connections.Session is { } s ? Mac.Format(s.Address) : "none")}");
-        LogConn();
-        return cancelled ? null : failure;
-    }
-
-    // A live ACL can outlast the playback endpoint. Confirm both, then attach control.
-    private async Task<bool> ConnectAudioAsync(ulong address, bool once, CancellationToken ct)
-    {
-        var link = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var attached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        lock (_linkLock)
-        {
-            _linkWaits[address] = link;
-            _attachWaits[address] = attached;
-        }
-        try
-        {
-            bool linked = _connections.IsLinkUp(address);
-            if (!await _connections.Playback.EnsureAsync(address, linked, ct, once: once)) return false;
-            await RestoreOutputAsync(address).WaitAsync(ct);
-            if (!_connections.IsLinkUp(address)) await link.Task.WaitAsync(ct);
-            ct.ThrowIfCancellationRequested();
-            // Off the UI thread: the attach waits up to 10 s for the service's answer.
-            if (_connections.Session?.Address != address &&
-                !await Task.Run(() => _connections.ConnectAsync(address), ct).WaitAsync(ct))
-                await attached.Task.WaitAsync(ct);
-            return _connections.IsLinkUp(address) && _connections.ShownSession?.Address == address &&
-                await _connections.Playback.ReadAsync(address, ct) == true;
-        }
-        catch (OperationCanceledException)
-        {
-            Log.Info("ui", $"connect {Mac.Format(address)}: timed out or cancelled");
-            return false;
-        }
-        finally
-        {
-            lock (_linkLock)
-            {
-                _linkWaits.Remove(address);
-                _attachWaits.Remove(address);
-            }
-        }
-    }
-
-    // A Mac can already be playing while Windows still holds the old ACL. Two missed
-    // replies are not a disconnect. Wait for the real link loss or abandon on late traffic.
-    private async Task<bool> WaitForStaleLinkAsync(AapSession pair, long stamp, CancellationToken ct)
-    {
-        ulong address = pair.Address;
-        var down = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        void OnLink(ulong id, bool up)
-        {
-            if (id == address && !up) down.TrySetResult();
-        }
-        _connections.LinkChanged += OnLink;
-        try
-        {
-            if (!_connections.IsLinkUp(address)) down.TrySetResult();
-            if (!await pair.WaitForLossAsync(stamp, down.Task, ct)) return false;
-            return !_exiting && !ct.IsCancellationRequested && !_connections.IsLinkUp(address)
-                && (_connections.Session == null || _connections.Session == pair);
-        }
-        finally
-        {
-            _connections.LinkChanged -= OnLink;
-        }
-    }
-
-    private void Cancel(ulong address)
-    {
-        CancelMediaReturn();
-        if (!_connecting.Contains(address))
-        {
-            if (_checkingPlayback && _session?.Address == address) Disconnect(address, reconnect: false);
-            return;
-        }
-        Log.Info("ui", $"connect {Mac.Format(address)}: cancel requested");
-        _cancelled.Add(address);
-        if (_connectCancels.TryGetValue(address, out CancellationTokenSource? cancel))
-        {
-            cancel.Cancel();
-        }
-        else
-        {
-            _nearby.CancelConnect();
-        }
-    }
-
-    // The core detaches at once, so "notConnected" shows immediately. A failed disconnect means the pair is attached
-    // again: toast and resend the real devices and state.
-    private async void Disconnect(ulong address, bool reconnect)
-    {
-        CancelMediaReturn();
-        _manualDisconnectAt = Environment.TickCount64;
-        if (Standby?.Address == address) await CloseStandbyAsync();
-        if (_connections.Session?.Address == address)
-        {
-            await _mic.StopStreamAsync();
-            bool ok = await _connections.DisconnectAsync();
-            Log.Info("ui", $"disconnect {Mac.Format(address)}: {ok}, reconnect={reconnect}");
-            if (!ok)
-            {
-                _quietActions.Remove(address);
-                SendToast("disconnectFailed", address);
-                SendRealState();
-            }
-        }
-        if (reconnect)
-        {
-            Connect(address);
-        }
-    }
-
     private KnownDevice? Find(ulong address) => _connections.GetDevices().Find(d => d.Address == address);
 
     // ---- Device commands: success shows through the core's Changed event; failure sends the current value back ----
@@ -442,12 +281,17 @@ internal sealed partial class TrayApp
         SendDevices(force: true);
     }
 
+    private long _volumeRequest;
     private async void VolumeAsync(ulong id, int? requested)
     {
-        if (_connectedAddress != id || _connections.Session is not { } pair || pair.Address != id) return;
-        var level = await Task.Run(() => DefaultOutputWatcher.EndpointVolume(id, requested));
-        if (_connections.Session != pair || !MainLive) return;
-        if (level == null) { if (requested.HasValue) SendToast("noResponse", id); return; }
+        if (_renderAddress != id || _connections.Session is not { } pair || pair.Address != id) return;
+        if (requested.HasValue) ++_volumeRequest;
+        long request = _volumeRequest;
+        var (level, applied) = await _coordinator.VolumeAsync(id, requested);
+        if (request != _volumeRequest || _renderAddress != id || _connections.Session != pair || !MainLive) return;
+        if (requested.HasValue && !applied) { SendToast("volumeUnavailable", id); return; }
+        // An accepted write can outlive a failed readback. Let the next poll refresh it.
+        if (level == null) return;
         var w = _writer.Begin("volume");
         w.WriteString("id", Mac.Format(id));
         w.WriteNumber("level", level.Value);
@@ -456,9 +300,7 @@ internal sealed partial class TrayApp
 
     private async void ForgetAsync(ulong id)
     {
-        CancelMediaReturn(id);
-        if (_connectCancels.TryGetValue(id, out var pending)) pending.Cancel();
-        if (Standby?.Address == id) await CloseStandbyAsync();
+        await _coordinator.ForgetAsync(id);
         if (await Task.Run(() => Native.BluetoothRemoveDevice(id)) != Native.ErrorSuccess)
             SendToast("noResponse", id);
         SendDevices();
@@ -571,6 +413,22 @@ internal sealed partial class TrayApp
 
     private async void SetHostSetting(ulong address, string? name, JsonElement value)
     {
+        if (name == "audioLatency" && value.ValueKind == JsonValueKind.String &&
+            value.GetString() is "disabled" or "standard" or "enhanced")
+        {
+            byte ms = value.GetString() switch { "standard" => 60, "enhanced" => 30, _ => 0 };
+            if (!await ServiceStatus.SetAudioLatencyAsync(address, ms)) SendToast("noResponse", address);
+            SendDevices(force: true);
+            return;
+        }
+        if (name == "startupGuard" && value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            if (HostSettings.SeamlessMode(address) != "Observe" ||
+                !await ServiceStatus.SetStartupGuardAsync(address, value.GetBoolean()) ||
+                HostSettings.StartupGuard(address) != value.GetBoolean()) SendToast("noResponse", address);
+            SendDevices(force: true);
+            return;
+        }
         if (name == "seamlessMode" && value.ValueKind == JsonValueKind.String &&
             value.GetString() is "off" or "standard" or "active")
         {
@@ -581,11 +439,16 @@ internal sealed partial class TrayApp
         }
         Func<HostSettings, HostSettings>? change = name switch
         {
+            "leftHoldConversation" when value.ValueKind is JsonValueKind.True or JsonValueKind.False => s => s with { LeftHoldConversation = value.GetBoolean() },
+            "rightHoldConversation" when value.ValueKind is JsonValueKind.True or JsonValueKind.False => s => s with { RightHoldConversation = value.GetBoolean() },
             "chargingNotifications" when value.ValueKind is JsonValueKind.True or JsonValueKind.False => s => s with { ChargingNotificationPreference = value.GetBoolean() },
+            "lastConnectedOnly" when value.ValueKind is JsonValueKind.True or JsonValueKind.False &&
+                HostSettings.SupportsSeamless(address) => s => s with { LastConnectedOnly = value.GetBoolean() },
             "reconnectOnPlayback" when value.ValueKind is JsonValueKind.True or JsonValueKind.False &&
                 HostSettings.SupportsSeamless(address) => s => s with { ReconnectOnPlayback = value.GetBoolean() },
             "disableHandsFree" when value.ValueKind is JsonValueKind.True or JsonValueKind.False && value.GetBoolean() is var off => s => s with { DisableHandsFree = off },
-            "lowLatency" when value.ValueKind is JsonValueKind.True or JsonValueKind.False && value.GetBoolean() is var on => s => s with { LowLatency = on },
+            "spatialMode" when value.ValueKind == JsonValueKind.String && value.GetString() is string spatial &&
+                spatial is "off" or "fixed" or "headTracked" && SpatialEndpoint.Installed(address) => s => s with { SpatialMode = spatial },
             "lowLatencyMic" when value.ValueKind is JsonValueKind.True or JsonValueKind.False && value.GetBoolean() is var micOn => s => s with { LowLatencyMic = micOn },
             "hdVoice" when value.ValueKind is JsonValueKind.True or JsonValueKind.False && value.GetBoolean() is var hd => s => s with { HdVoice = hd },
             // The pipeline loads the new effective mode's model (HostSettingsChanged).
@@ -595,7 +458,15 @@ internal sealed partial class TrayApp
         };
         if (change is not null)
         {
-            await ApplyHostSettingsAsync(address, change, toast: true);
+            if (await ApplyHostSettingsAsync(address, change, toast: true) &&
+                name is "leftHoldConversation" or "rightHoldConversation" && _session is { } pair && pair.Address == address)
+            {
+                try { await pair.SyncHoldAsync(CancellationToken.None); }
+                catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException)
+                {
+                    Log.Warn("aap", $"Long press subscription interrupted: {ex.Message}");
+                }
+            }
         }
         SendHostSettings(address);
     }
@@ -629,7 +500,6 @@ internal sealed partial class TrayApp
         {
             SetHandsFreeApplying(address, true);
         }
-        int lowLatencyFailures = Volatile.Read(ref _lowLatencyFailures);
         try
         {
             // Disabling Hands-Free while it is in use leaves the A2DP stream paused for good: drop it first.
@@ -640,12 +510,6 @@ internal sealed partial class TrayApp
                 next = change(current);
             }
             await _connections.SetHostSettingsAsync(address, next);
-            // The keep-alive raises Failed synchronously inside the call when Windows refuses the stream.
-            if (next.LowLatency && !current.LowLatency && Volatile.Read(ref _lowLatencyFailures) != lowLatencyFailures)
-            {
-                await _connections.SetHostSettingsAsync(address, current);
-                return false;
-            }
             return true;
         }
         catch (Exception e) when (e is Win32Exception or InvalidOperationException)
@@ -788,13 +652,13 @@ internal sealed partial class TrayApp
 
     private void SetLanguage(string code)
     {
-        if (code.Length != 0 && !_locales.PreferredLanguages().Contains(code)) return;
+        if (code.Length != 0 && !_locales.PreferredLanguages(_prefs.Language).Contains(code)) return;
         string choice = code.Length == 0 ? "system" : code;
         SavePrefs(_prefs with { Language = choice });
         // Keep the entire running UI in the original locale until the client restarts.
         var w = _writer.Begin("languageSaved");
         w.WriteString("code", code);
-        w.WriteBoolean("restart", _locales.Resolve(choice).Code != _locale.Code);
+        w.WriteBoolean("restart", _locales.ResolveCode(choice) != _locale.Code);
         PostMain(_writer.End());
     }
 }

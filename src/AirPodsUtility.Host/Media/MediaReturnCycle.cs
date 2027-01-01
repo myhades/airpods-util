@@ -1,8 +1,8 @@
 using AirPodsUtility.Host.Audio;
 
-namespace AirPodsUtility.Host.Ui;
+namespace AirPodsUtility.Host.Core;
 
-// UI-thread owner of one fallback endpoint. A token identifies an attempt,
+// Coordinator-context owner of one fallback endpoint. A token identifies an attempt,
 // not just an address. Old continuations cannot finish a newer operation.
 internal sealed class MediaReturnCycle(ulong address)
 {
@@ -15,9 +15,42 @@ internal sealed class MediaReturnCycle(ulong address)
         if (State != Phase.Preparing || Output != null) throw new InvalidOperationException("Fallback already prepared");
         return Output = new StandbyOutput(Address);
     }
+    // A render notification and Connect completion can race. Share their
+    // work only within the same control session and fallback selection.
+    private AudioRoute? _restoringRoute;
+    private Task _transfer = Task.CompletedTask;
+    internal Task RestoreAsync(AudioRoute route, Func<Task> transfer)
+    {
+        if (State is Phase.Pausing or Phase.Closed) return Task.CompletedTask;
+        if (_restoringRoute == route) return _transfer;
+        _restoringRoute = route;
+        return _transfer = TransferAfterAsync(_transfer, route, transfer);
+    }
+
+    private async Task TransferAfterAsync(Task previous, AudioRoute route, Func<Task> transfer)
+    {
+        // A replaced session must release its prime before its successor
+        // selects an endpoint. Its failure is reported by the original caller.
+        await previous.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+        if (_restoringRoute == route && State is not (Phase.Pausing or Phase.Closed))
+            await transfer();
+    }
+
     internal bool Preparing => State == Phase.Preparing;
     internal void Prepared() { if (Preparing) Arm(_epoch); }
     internal bool Promoted { get; private set; }
+    // The player's deadline includes waiting for a usable sighting. Only a
+    // real link or a dispatched connection request warrants a connecting HUD.
+    internal bool Connecting { get; private set; }
+    internal bool CanRequest(long now, bool nearby, long lastRequest) =>
+        State == Phase.Returning && now < Deadline && !Result.IsCompleted &&
+        (Promoted || nearby && now - lastRequest >= TimeoutMs);
+    internal bool StartConnection(int token, long now)
+    {
+        if (!Current(token) || State != Phase.Returning || Connecting || now >= Deadline) return false;
+        Connecting = true;
+        return true;
+    }
     internal int Epoch => _epoch;
     internal const int TimeoutMs = 6000;
     internal long Deadline { get; private set; }
@@ -39,18 +72,26 @@ internal sealed class MediaReturnCycle(ulong address)
     internal void Arm(int token)
     {
         if (!Current(token)) return;
+        Connecting = false;
         Deadline = 0;
         Promoted = false;
         Enter(Phase.Armed);
     }
 
     internal int Retire() => State == Phase.Armed ? Enter(Phase.Retiring) : -1;
+    internal bool CanFollowRender => State is Phase.Armed or Phase.Retiring;
     internal bool BeginWatch()
     {
         if (State is not (Phase.Armed or Phase.Retiring or Phase.Preparing or Phase.Watching)) return false;
+        _restoringRoute = null;
         Enter(Phase.Watching);
         return true;
     }
+
+    // An ACL and even a control session can precede usable audio. Stop
+    // accepting new edges only when the physical transfer takes ownership.
+    internal bool CanWatch(ulong? shown, bool pending) =>
+        State == Phase.Watching && (shown == null || shown == Address) && !pending;
 
     internal void EndWatch()
     {
@@ -84,6 +125,7 @@ internal sealed class MediaReturnCycle(ulong address)
     internal void Close()
     {
         _result?.TrySetResult(false);
+        Connecting = false;
         Promoted = false;
         Deadline = 0;
         Enter(Phase.Closed);

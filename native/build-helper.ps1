@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 . "$PSScriptRoot\common.ps1"
 
-$Sdk = '10.0.28000.0'
+$Sdk = if ($env:APU_SDK) { $env:APU_SDK } else { '10.0.28000.0' }
 
 $Lc3Version = '1.1.3'
 $Lc3Url = "https://github.com/google/liblc3/archive/refs/tags/v$Lc3Version.tar.gz"
@@ -47,6 +47,15 @@ if ($LASTEXITCODE) {
     throw 'cl failed'
 }
 
+# Optional local AAC-ELD build. FDK sources and binaries are not vendored.
+$eldInputs = @()
+if ($env:APU_FDK_SOURCE -and $env:APU_FDK_LIB) {
+    $fdk = (Resolve-Path $env:APU_FDK_SOURCE).Path
+    cl /nologo /c /O2 /MT /EHsc /guard:cf /DAPU_ELD "/I$fdk\libAACenc\include" "/I$fdk\libSYS\include" "/Fo$obj\eld.obj" "$PSScriptRoot\..\native\helper\eld_encoder.cpp"
+    if ($LASTEXITCODE) { throw 'ELD encoder build failed' }
+    $eldInputs = @("$obj\eld.obj", (Resolve-Path $env:APU_FDK_LIB).Path)
+    Copy-Item -LiteralPath "$fdk\NOTICE" -Destination "$bin\FDK-AAC-NOTICE.txt" -Force
+}
 # liblc3 marks its API __declspec(dllexport) on Windows; this force-included header drops that so the DLL exports
 # only what airpods_native.def lists.
 Set-Content "$obj\lc3_no_export.h" "#include <lc3_private.h>`n#undef LC3_EXPORT`n#define LC3_EXPORT`n" -Encoding Ascii
@@ -60,7 +69,7 @@ if ($LASTEXITCODE) {
 }
 
 link /nologo /DLL /guard:cf /Brepro /OPT:REF /OPT:ICF "/DEF:$src\airpods_native.def" /NODEFAULTLIB:libucrt.lib ucrt.lib `
-    runtimeobject.lib ole32.lib oleaut32.lib cfgmgr32.lib user32.lib avrt.lib "/OUT:$bin\airpods_native.dll" "/IMPLIB:$obj\airpods_native.lib" `
+    @eldInputs runtimeobject.lib ole32.lib oleaut32.lib cfgmgr32.lib user32.lib avrt.lib "/OUT:$bin\airpods_native.dll" "/IMPLIB:$obj\airpods_native.lib" `
     "$obj\airpods_native.obj" "$obj\loopback.obj" "$obj\jitter.obj" "$obj\lc3.obj" (Get-ChildItem "$obj\liblc3\*.obj").FullName
 if ($LASTEXITCODE) {
     throw 'link failed'

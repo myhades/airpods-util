@@ -28,10 +28,8 @@ public sealed record KnownDevice(
 /// Owns the single AAP session. Never pages: attaches only pairs whose ACL link Windows reports up (last-used first)
 /// and retries while it stays up. Events fire on thread-pool or CM notification threads; handlers must not block.
 /// </summary>
-public sealed class ConnectionManager : IAsyncDisposable
+public sealed partial class ConnectionManager : IAsyncDisposable
 {
-    // Windows may keep the ACL up after a disconnect request (e.g. buds in a closed case); a second request follows.
-    private static readonly TimeSpan DisconnectTimeout = TimeSpan.FromSeconds(3);
     // The AACP channel may refuse for 1-3 s after the ACL comes up while A2DP/AVRCP/HFP are set up, or longer with
     // the buds in an open case; these retries cover about 15.5 s.
     private static readonly TimeSpan[] RetryDelays =
@@ -64,34 +62,30 @@ public sealed class ConnectionManager : IAsyncDisposable
     private readonly Dictionary<ulong, IdleReason> _idle = [];
     private readonly Dictionary<ulong, TaskCompletionSource> _linkDownWaits = [];
     private AapSession? _session;
-    private PlaybackGuard? _player;
-
-    internal PlaybackGuard? PlayerFor(ulong address) =>
-        Volatile.Read(ref _player) is { } player && player.Address == address ? player : null;
-
-    // _gate serializes owners. A control-channel retry keeps the player.
-    private void ReleasePlayer()
-    {
-        Interlocked.Exchange(ref _player, null)?.Dispose();
-    }
+    private readonly MediaSessions _media;
+    private readonly Func<ulong, bool> _priming;
 
     // Closed session still shown during an automatic re-attach after no initial report; set only under the gate.
     private AapSession? _reattaching;
     private long _retrySerial;
     private bool _disposed;
 
-    public ConnectionManager(SettingsStore settings)
+    internal ConnectionManager(SettingsStore settings, MediaSessions media, Func<ulong, bool> priming)
     {
+        _media = media;
+        _priming = priming;
         Settings = settings;
     }
 
     public SettingsStore Settings { get; }
-    internal PlaybackEndpoints Playback { get; } = new();
 
     public AapSession? Session => Volatile.Read(ref _session);
 
     /// <summary>UI display only: also the closed session during an automatic re-attach, so the pair keeps its connected look.</summary>
     public AapSession? ShownSession => Session ?? Volatile.Read(ref _reattaching);
+
+    internal object? EligibleLink(ulong address) =>
+        GetIdle(address) == IdleReason.None ? _link.CurrentLink(address) : null;
 
     internal bool IsLinkUp(ulong address) => _link.IsUp(address);
 
@@ -161,15 +155,15 @@ public sealed class ConnectionManager : IAsyncDisposable
     /// Switches the session to a pair whose link is already up. Never pages. On failure a fresh retry series runs,
     /// so the pair may still attach shortly after (<see cref="Attached"/>).
     /// </summary>
-    public async Task<bool> ConnectAsync(ulong address)
+    private async Task<bool> ConnectAsync(ulong address, CancellationToken ct)
     {
         Log.Info("conn", $"ConnectAsync {Mac.Format(address)}: waiting for gate");
         long waitStart = Environment.TickCount64;
-        await _gate.WaitAsync().ConfigureAwait(false);
+        await _gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             Log.Info("conn", $"ConnectAsync {Mac.Format(address)}: gate after {Environment.TickCount64 - waitStart} ms, session={Describe(_session)}, linkUp={_link.IsUp(address)}");
-            if (_disposed)
+            if (_disposed || ct.IsCancellationRequested)
             {
                 return false;
             }
@@ -199,12 +193,12 @@ public sealed class ConnectionManager : IAsyncDisposable
     }
 
     /// <summary>Switches the session to the new default output pair unless the user disconnected it. Never pages.</summary>
-    public async Task FollowDefaultOutputAsync(ulong address)
+    internal async Task FollowDefaultOutputAsync(ulong address, AapSession? expected, Func<bool> current)
     {
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (!_disposed)
+            if (!_disposed && _session == expected && current())
             {
                 await FollowLocked(address, "default output changed").ConfigureAwait(false);
             }
@@ -215,32 +209,11 @@ public sealed class ConnectionManager : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    /// Mac-like full disconnect: detaches at once, then asks Windows to drop the audio link, again if it is still up
-    /// 3 s later. False when there is no session or both requests failed (the pair is then attached again).
-    /// </summary>
-    public async Task<bool> DisconnectAsync()
-    {
-        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        try
-        {
-            return await DisconnectCoreAsync(done).ConfigureAwait(false);
-        }
-        finally
-        {
-            done.TrySetResult();
-        }
-    }
+    internal sealed record Detachment(ulong Address, Task LinkDown, CancellationToken Retained);
 
-    /// <summary>Completes when a pending Disconnect of the pair is over; Windows may still drop the link for it.</summary>
-    public Task DisconnectFinished(ulong address) =>
-        Volatile.Read(ref _pendingDisconnect) is { } p && p.Address == address ? p.Done : Task.CompletedTask;
-
-    private sealed record PendingDisconnect(ulong Address, Task Done);
-
-    private PendingDisconnect? _pendingDisconnect;
-
-    private async Task<bool> DisconnectCoreAsync(TaskCompletionSource done)
+    // Commit the manual detach only for the session the user actually saw.
+    // The coordinator owns all work before and after this gate.
+    internal async Task<Detachment?> DetachAsync(AapSession original)
     {
         ulong address;
         Task linkDown;
@@ -248,24 +221,12 @@ public sealed class ConnectionManager : IAsyncDisposable
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (_session is not { } session)
-            {
-                Log.Info("conn", "DisconnectAsync -> false (no session)");
-                return false;
-            }
-            address = session.Address;
+            if (_disposed || _session != original) return null;
+            address = original.Address;
             Log.Info("conn", $"DisconnectAsync {Mac.Format(address)}");
-            Volatile.Write(ref _pendingDisconnect, new PendingDisconnect(address, done.Task));
             RemoveRetryLocked(address);
             linkDown = WaitForLinkDown(address);
-            if (PlayerFor(address) is { } player)
-            {
-                // Capture before removing the endpoint, including a player
-                // started since the last source event.
-                await player.Refresh().ConfigureAwait(false);
-                await player.Interrupt(Interruption.Disconnect).ConfigureAwait(false);
-                ReleasePlayer();
-            }
+            _media.Detach(address);
             SetIdle(address, IdleReason.UserDisconnected, "user disconnect");
             _renderReturns[address] = new CancellationTokenSource();
             resume = _renderReturns[address].Token;
@@ -276,46 +237,18 @@ public sealed class ConnectionManager : IAsyncDisposable
         {
             _gate.Release();
         }
-        bool accepted = false;
-        try
+        return new(address, linkDown, resume);
+    }
+
+    internal async Task<bool> FinishDetachAsync(Detachment operation, bool accepted)
+    {
+        ulong address = operation.Address;
+        lock (_idleLock)
         {
-            // Checked again before attempt 2: a Connect within the wait clears the flag, and a second
-            // request would drop the link the user just reconnected.
-            for (int attempt = 1; attempt <= 2 && _link.IsUp(address) && GetIdle(address) == IdleReason.UserDisconnected; attempt++)
-            {
-                int hr = await Task.Run(() => Native.apu_bt_disconnect_audio(address)).ConfigureAwait(false);
-                Log.Info("conn", $"DisconnectAsync {Mac.Format(address)}: disconnect audio attempt {attempt}/2 hr=0x{hr:X8}");
-                if (hr < 0)
-                {
-                    continue;
-                }
-                // Windows often drops only A2DP. Do not spend six seconds waiting for
-                // the shared ACL or send a late second disconnect after render went away.
-                using var wait = new CancellationTokenSource();
-                Task<bool> unplugged = Playback.WaitAsync(address, false, DisconnectTimeout, wait.Token);
-                if (await Task.WhenAny(linkDown, unplugged).ConfigureAwait(false) == linkDown)
-                {
-                    wait.Cancel();
-                    accepted = true;
-                    break;
-                }
-                if (await unplugged.ConfigureAwait(false))
-                {
-                    Log.Info("playback", $"{Mac.Format(address)}: render inactive after disconnect");
-                    _ = WatchRenderReturnAsync(address, resume);
-                    accepted = true;
-                    break;
-                }
-                Log.Warn("conn", $"DisconnectAsync {Mac.Format(address)}: render still active after attempt {attempt}");
-            }
-        }
-        finally
-        {
-            lock (_idleLock)
-            {
+            if (_linkDownWaits.TryGetValue(address, out var waiter) && waiter.Task == operation.LinkDown)
                 _linkDownWaits.Remove(address);
-            }
         }
+        if (operation.Retained.IsCancellationRequested) return accepted || operation.LinkDown.IsCompleted;
         bool linkUp = _link.IsUp(address);
         Log.Info("conn", $"DisconnectAsync {Mac.Format(address)}: final link {(linkUp ? "up" : "down")}, accepted by Windows={accepted}, idle={GetIdle(address)}");
         if (accepted || !linkUp)
@@ -326,7 +259,7 @@ public sealed class ConnectionManager : IAsyncDisposable
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
-            if (GetIdle(address) == IdleReason.UserDisconnected)
+            if (!_disposed && !operation.Retained.IsCancellationRequested && GetIdle(address) == IdleReason.UserDisconnected)
             {
                 SetIdle(address, IdleReason.None, "disconnect failed");
                 if (_session is null && _link.IsUp(address))
@@ -353,7 +286,7 @@ public sealed class ConnectionManager : IAsyncDisposable
         bool hdVoice = HdVoiceOn(address, settings);
         bool handsFreeOff = settings.DisableHandsFree || hdVoice;
         bool handsFreeChanged = (previous.DisableHandsFree || HdVoiceOn(address, previous)) != handsFreeOff;
-        Log.Info("conn", $"host settings {Mac.Format(address)}: disableHandsFree={settings.DisableHandsFree} hdVoice={settings.HdVoice} (runs {hdVoice}) lowLatency={settings.LowLatency} lowLatencyMic={settings.LowLatencyMic} micMode={settings.MicMode} duckPercent={settings.DuckPercent}");
+        Log.Info("conn", $"host settings {Mac.Format(address)}: disableHandsFree={settings.DisableHandsFree} hdVoice={settings.HdVoice} (runs {hdVoice}) lowLatencyMic={settings.LowLatencyMic} micMode={settings.MicMode} duckPercent={settings.DuckPercent}");
         // The service learns the HD voice choice before the mic pipeline starts or stops the voice link (HostSettingsChanged).
         if (previous.HdVoice != settings.HdVoice)
         {
@@ -387,7 +320,6 @@ public sealed class ConnectionManager : IAsyncDisposable
         try
         {
             _disposed = true;
-            ReleasePlayer();
             foreach (var resume in _renderReturns.Values)
             {
                 resume.Cancel();
@@ -486,7 +418,7 @@ public sealed class ConnectionManager : IAsyncDisposable
         Log.Info("conn", $"link {Mac.Format(address)} {(up ? "up" : "down")}");
         if (!up)
         {
-            _ = PlayerFor(address)?.Interrupt(Interruption.LinkLost);
+            _media.LinkLost(address);
             lock (_idleLock)
             {
                 if (_linkDownWaits.Remove(address, out TaskCompletionSource? wait))
@@ -523,14 +455,14 @@ public sealed class ConnectionManager : IAsyncDisposable
                     // here can discard the already queued remote-loss reason.
                     // Give only this routing session time to drain its final frame.
                     if (ending.State.Status == SessionStatus.Ready && HostSettings.SupportsSeamless(address) &&
-                        (ending.WindowsPlaying || Settings.Get(address).ReconnectOnPlayback) && !ending.Completion.IsCompleted)
+                        !ending.Completion.IsCompleted)
                     {
                         await Task.WhenAny(ending.Completion, Task.Delay(150)).ConfigureAwait(false);
                         Log.Info("conn", $"Link down: terminal report drained={ending.Completion.IsCompleted}");
                     }
                     await DetachLocked("link down").ConfigureAwait(false);
                 }
-                if (PlayerFor(address) != null) ReleasePlayer();
+                _media.Detach(address);
                 AttachOtherUpLocked(address);
                 return;
             }
@@ -543,18 +475,8 @@ public sealed class ConnectionManager : IAsyncDisposable
                     SetIdle(address, IdleReason.None, "link up again");
                 }
             }
-            if (_session is { } current)
+            if (_session != null)
             {
-                if (address != 0 && current.Address != address)
-                {
-                    int output = DefaultOutputWatcher.apu_audio_is_default_output(address);
-                    if (output == 1)
-                    {
-                        await FollowLocked(address, "link up as the default output").ConfigureAwait(false);
-                        return;
-                    }
-                    Log.Info("follow", $"link up {Mac.Format(address)}: not the default output (result {output}), keeping session={Describe(current)}");
-                }
                 Log.Info("conn", "link decision: a session is attached, nothing to do");
                 return;
             }
@@ -609,17 +531,8 @@ public sealed class ConnectionManager : IAsyncDisposable
 
     private bool CanRetry(ulong address) => _link.IsUp(address) && GetIdle(address) != IdleReason.UserDisconnected;
 
-    // A first BLE advert can look like a lid opening immediately after Disconnect.
-    // Only resume a manually disconnected pair when Windows restores its audio.
-    private async Task WatchRenderReturnAsync(ulong address, CancellationToken ct)
-    {
-        try
-        {
-            await Playback.WaitAsync(address, true, Timeout.InfiniteTimeSpan, ct).ConfigureAwait(false);
-            await ReleaseIdleAsync(address, IdleReason.UserDisconnected, "render restored", ct).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
-    }
+    internal Task ReleaseDisconnectAsync(Detachment operation) =>
+        ReleaseIdleAsync(operation.Address, IdleReason.UserDisconnected, "render restored", operation.Retained);
 
     public void OnCaseOpened(ulong address)
     {
@@ -754,6 +667,7 @@ public sealed class ConnectionManager : IAsyncDisposable
             Log.Warn("conn", $"attach {Mac.Format(address)} ({reason}): no AAP service device");
             return false;
         }
+        var link = _link.CurrentLink(address);
         if (ServicePipes.OpenAap(address, out int error) is not { } stream)
         {
             Log.Warn("conn", $"attach {Mac.Format(address)} ({reason}): open failed, Win32 error {error}, linkUp={_link.IsUp(address)}");
@@ -767,12 +681,7 @@ public sealed class ConnectionManager : IAsyncDisposable
         Log.Info("conn", $"attach {Mac.Format(address)} ({reason}): opened");
         // Before the session reads the remembered capabilities and pod-saved settings.
         CheckPairing(address);
-        if (PlayerFor(address) == null)
-        {
-            ReleasePlayer();
-            Volatile.Write(ref _player, new PlaybackGuard(address));
-        }
-        var session = new AapSession(address, stream, Settings, _link.ProductId(address), _player);
+        var session = new AapSession(address, stream, Settings, _link.ProductId(address), _media.Attach(address), _priming);
         SeedHostSettings(address, session.State.ModelNumber);
         if (_reattaching is { } previous && previous.Address == address)
         {
@@ -803,7 +712,7 @@ public sealed class ConnectionManager : IAsyncDisposable
         Attached?.Invoke(session);
         var series = _retries.GetValueOrDefault(address);
         session.Start(HandshakeBudget(series is { NoReports: > 0 } ? FastHandshakeMs.Length : series?.EarlyMisses ?? 0));
-        _ = WatchAsync(session);
+        _ = WatchAsync(session, link);
         _ = ApplyHandsFreeOnAttachAsync(address);
         DevicesChanged?.Invoke();
         return true;
@@ -826,7 +735,7 @@ public sealed class ConnectionManager : IAsyncDisposable
 
     // Session ended on its own: with the link still up the same pair is retried (the count restarts only after Ready,
     // so open-then-fail loops stay bounded); otherwise another pair is tried.
-    private async Task WatchAsync(AapSession session)
+    private async Task WatchAsync(AapSession session, object? link)
     {
         SessionEnd end = await session.Completion.ConfigureAwait(false);
         ulong address = session.Address;
@@ -843,6 +752,8 @@ public sealed class ConnectionManager : IAsyncDisposable
                 Log.Info("conn", "session end: already detached");
                 return;
             }
+            // Publish the actual link state before DetachLocked notifies the UI.
+            if (end == SessionEnd.LinkLost) _link.ReportLinkLost(address, link);
             bool ready = session.State.Status == SessionStatus.Ready;
             bool reattach = end == SessionEnd.NoInitialReport && CanAutoAttach(address);
             if (reattach)

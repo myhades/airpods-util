@@ -126,12 +126,46 @@ internal static class Elements
         target.Toggled += SwitchChanged;
     }
 
+    private sealed class PercentEdit(Action<int> commit)
+    {
+        public Action<int> Commit = commit;
+        public readonly DispatcherTimer Timer = new() { Interval = TimeSpan.FromMilliseconds(180) };
+        public bool Pressed, Updating;
+    }
+
+    internal static void SyncPercent(Slider target, Slider source)
+    {
+        var edit = (PercentEdit)target.Tag;
+        edit.Commit = ((PercentEdit)source.Tag).Commit;
+        target.IsEnabled = source.IsEnabled;
+        if (!source.IsEnabled) { edit.Pressed = false; edit.Timer.Stop(); }
+        if (edit.Pressed || edit.Timer.IsEnabled || target.Value == source.Value) return;
+        edit.Updating = true;
+        try { target.Value = source.Value; }
+        finally { edit.Updating = false; }
+    }
+
     internal static Slider Percent(int value, Action<int> change, int min = 0, int max = 100)
     {
-        var slider = new Slider { Width = 190, Minimum = min, Maximum = max, Value = value };
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(180) };
-        slider.ValueChanged += (_, _) => { timer.Stop(); timer.Start(); };
-        timer.Tick += (_, _) => { timer.Stop(); change((int)slider.Value); };
+        var edit = new PercentEdit(change);
+        var slider = new Slider { Width = 190, Minimum = min, Maximum = max, Value = value, Tag = edit };
+        Microsoft.UI.Xaml.Input.PointerEventHandler end = (_, _) => edit.Pressed = false;
+        slider.AddHandler(UIElement.PointerPressedEvent,
+            new Microsoft.UI.Xaml.Input.PointerEventHandler((_, _) => edit.Pressed = true), true);
+        slider.AddHandler(UIElement.PointerReleasedEvent, end, true);
+        slider.AddHandler(UIElement.PointerCaptureLostEvent, end, true);
+        slider.AddHandler(UIElement.PointerCanceledEvent, end, true);
+        slider.ValueChanged += (_, _) =>
+        {
+            if (edit.Updating) return;
+            edit.Timer.Stop();
+            edit.Timer.Start();
+        };
+        edit.Timer.Tick += (_, _) =>
+        {
+            edit.Timer.Stop();
+            if (slider.IsEnabled) edit.Commit((int)slider.Value);
+        };
         return slider;
     }
 }

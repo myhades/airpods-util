@@ -1,0 +1,84 @@
+{
+  "de-DE": {
+    "disconnected": "Getrennt",
+    "low": "Batterie fast leer",
+    "caseLow": "Case-Batterie fast leer",
+    "charged": "Vollständig geladen",
+    "Mac": "Zu Mac gewechselt",
+    "iPhone": "Zu iPhone gewechselt",
+    "iPad": "Zu iPad gewechselt",
+    "Apple TV": "Zu Apple TV gewechselt",
+    "other": "Gerät gewechselt",
+    "failed": "Verbindung fehlgeschlagen"
+  },
+  "en-US": {
+    "disconnected": "Disconnected",
+    "low": "Low Battery",
+    "caseLow": "Case Low Battery",
+    "charged": "Fully Charged",
+    "Mac": "Moved to Mac",
+    "iPhone": "Moved to iPhone",
+    "iPad": "Moved to iPad",
+    "Apple TV": "Moved to Apple TV",
+    "other": "Moved to Another Device",
+    "failed": "Connection Failed"
+  },
+  "es-ES": {
+    "disconnected": "Desconectado",
+    "low": "Batería baja",
+    "caseLow": "Estuche con poca batería",
+    "charged": "Cargado",
+    "Mac": "Ahora conectados al Mac",
+    "iPhone": "Ahora conectados al iPhone",
+    "iPad": "Ahora conectados al iPad",
+    "Apple TV": "Ahora conectados al Apple TV",
+    "other": "Ahora en otro dispositivo"
+  },
+  "fr-FR": {
+    "disconnected": "Déconnecté",
+    "low": "Batterie faible",
+    "caseLow": "Batterie du boîtier faible",
+    "charged": "Charge complète",
+    "Mac": "Basculement vers le Mac",
+    "iPhone": "Basculement vers l’iPhone",
+    "iPad": "Basculement vers l’iPad",
+    "Apple TV": "Basculement vers l’Apple TV",
+    "other": "Basculement vers un autre appareil"
+  },
+  "ja-JP": {
+    "disconnected": "接続解除済み",
+    "low": "バッテリー残量低下",
+    "caseLow": "ケースのバッテリー残量低下",
+    "charged": "充電完了",
+    "Mac": "Macに移動しました",
+    "iPhone": "iPhoneに移動しました",
+    "iPad": "iPadに移動しました",
+    "Apple TV": "Apple TVに移動しました",
+    "other": "別のデバイスに移動しました"
+  },
+  "zh-CN": {
+    "disconnected": "已断开连接",
+    "low": "电池电量不足",
+    "caseLow": "充电盒电量不足",
+    "charged": "已充满电",
+    "Mac": "已经移到Mac",
+    "iPhone": "已经移到iPhone",
+    "iPad": "已经移到iPad",
+    "Apple TV": "已经移到Apple TV",
+    "other": "已经移到其他设备",
+    "failed": "连接失败"
+  },
+  "zh-TW": {
+    "nc.adaptive": "適應性模式",
+    "disconnected": "已中斷連線",
+    "low": "電量不足",
+    "caseLow": "充電盒電量不足",
+    "charged": "已充滿電",
+    "Mac": "已切換到Mac",
+    "iPhone": "已切換到iPhone",
+    "iPad": "已切換到iPad",
+    "Apple TV": "已切換到Apple TV",
+    "other": "已切換到其他裝置",
+    "failed": "連線失敗"
+  }
+}

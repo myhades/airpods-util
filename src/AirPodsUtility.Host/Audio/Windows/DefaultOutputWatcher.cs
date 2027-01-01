@@ -3,16 +3,8 @@ using System.Runtime.InteropServices.Marshalling;
 
 namespace AirPodsUtility.Host.Core;
 
-/// <summary>
-/// Default-output follow: with several AirPods pairs linked, the session goes to the pair that is the default Windows
-/// playback device (airpods_native apu_audio_is_default_output: the default console render endpoint's container ID
-/// equals the pair's Bluetooth devnode container ID) and switches when Windows switches. A default output that is not
-/// a linked pair keeps the current session; a pair the user disconnected is never attached
-/// (<see cref="ConnectionManager.FollowDefaultOutputAsync"/>). Never pages. The IMMNotificationClient callback only
-/// flags the change and starts one thread-pool worker, which waits <see cref="CoalesceDelay"/> (Windows raises one
-/// callback per role for each change) and then decides once. Create before <see cref="ConnectionManager.Start"/>;
-/// dispose on exit (same thread).
-/// </summary>
+// IMMNotificationClient callbacks only signal observers. Coalesce the
+// per-role notifications and invalidate older decisions before dispatch.
 public sealed partial class DefaultOutputWatcher : IDisposable
 {
     private const int ClsctxInprocServer = 0x1;
@@ -24,9 +16,11 @@ public sealed partial class DefaultOutputWatcher : IDisposable
     private static readonly Guid MmDeviceEnumeratorClass = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
     private static readonly Guid MmDeviceEnumeratorInterface = new("A95664D2-9614-4F35-A746-DE8DB63617E6");
 
-    private readonly ConnectionManager _connections;
+    private readonly Func<Func<bool>, Task> _follow;
+    private readonly WindowsAudio _windows;
     private readonly Lock _lock = new();
-    // Set by the constructor.
+    private long _version;
+    // Created and released on the MTA, never on a Bluetooth or UI thread.
     private unsafe void* _enumerator;
     private unsafe void* _client;
     // Under _lock.
@@ -34,9 +28,17 @@ public sealed partial class DefaultOutputWatcher : IDisposable
     private bool _running;
     private bool _disposed;
 
-    public unsafe DefaultOutputWatcher(ConnectionManager connections)
+    internal DefaultOutputWatcher(WindowsAudio windows, Func<Func<bool>, Task> follow)
     {
-        _connections = connections;
+        _windows = windows;
+        _follow = follow;
+        _ = Task.Run(Register);
+    }
+
+    internal void CheckDefault() => OnDefaultDeviceChanged(RenderFlow, ConsoleRole);
+
+    private unsafe void Register()
+    {
         void* enumerator;
         int hr = CoCreateInstance(MmDeviceEnumeratorClass, null, ClsctxInprocServer, MmDeviceEnumeratorInterface, &enumerator);
         if (hr < 0)
@@ -54,9 +56,18 @@ public sealed partial class DefaultOutputWatcher : IDisposable
             Log.Warn("follow", $"default output not followed: register error 0x{hr:X8}");
             return;
         }
-        _enumerator = enumerator;
-        _client = client;
-        Log.Info("follow", "following the default output");
+        lock (_lock)
+        {
+            if (!_disposed)
+            {
+                _enumerator = enumerator;
+                _client = client;
+                _windows.Endpoints.Notify();
+                Log.Info("follow", "following the default output");
+                return;
+            }
+        }
+        Unregister(enumerator, client);
     }
 
     public unsafe void Dispose()
@@ -68,15 +79,17 @@ public sealed partial class DefaultOutputWatcher : IDisposable
                 return;
             }
             _disposed = true;
+            Interlocked.Increment(ref _version);
         }
-        if (_enumerator is null)
-        {
-            return;
-        }
+        if (_enumerator != null) _ = Task.Run(() => Unregister(_enumerator, _client));
+    }
+
+    private static unsafe void Unregister(void* enumerator, void* client)
+    {
         // IMMDeviceEnumerator::UnregisterEndpointNotificationCallback
-        int hr = ((delegate* unmanaged<void*, void*, int>)Slot(_enumerator, 7))(_enumerator, _client);
-        ComInterfaceMarshaller<IMMNotificationClient>.Free(_client);
-        Release(_enumerator);
+        int hr = ((delegate* unmanaged<void*, void*, int>)Slot(enumerator, 7))(enumerator, client);
+        ComInterfaceMarshaller<IMMNotificationClient>.Free(client);
+        Release(enumerator);
         Log.Info("follow", $"stopped, unregister 0x{hr:X8}");
     }
 
@@ -97,6 +110,7 @@ public sealed partial class DefaultOutputWatcher : IDisposable
             {
                 return;
             }
+            Interlocked.Increment(ref _version);
             _pending = true;
             if (_running)
             {
@@ -114,7 +128,8 @@ public sealed partial class DefaultOutputWatcher : IDisposable
             await Task.Delay(CoalesceDelay).ConfigureAwait(false);
             while (TakePending())
             {
-                await FollowAsync().ConfigureAwait(false);
+                long version = Volatile.Read(ref _version);
+                await _follow(() => version == Volatile.Read(ref _version)).ConfigureAwait(false);
             }
         }
         finally
@@ -144,38 +159,6 @@ public sealed partial class DefaultOutputWatcher : IDisposable
             _pending = false;
             return true;
         }
-    }
-
-    private async Task FollowAsync()
-    {
-        ulong attached = _connections.Session?.Address ?? 0;
-        string attachedText = attached == 0 ? "none" : Mac.Format(attached);
-        foreach (KnownDevice device in _connections.GetDevices())
-        {
-            if (!device.LinkUp)
-            {
-                continue;
-            }
-            int result = apu_audio_is_default_output(device.Address);
-            if (result < 0)
-            {
-                Log.Warn("follow", $"{Mac.Format(device.Address)}: default output check error 0x{result:X8}");
-                continue;
-            }
-            if (result == 0)
-            {
-                continue;
-            }
-            if (device.Address == attached)
-            {
-                Log.Info("follow", $"default output is the attached pair {attachedText}, nothing to do");
-                return;
-            }
-            Log.Info("follow", $"default output is {Mac.Format(device.Address)}, session={attachedText}: following");
-            await _connections.FollowDefaultOutputAsync(device.Address).ConfigureAwait(false);
-            return;
-        }
-        Log.Info("follow", $"default output is not a linked pair, keeping session={attachedText}");
     }
 
     private static unsafe void* Slot(void* instance, int slot) => (*(void***)instance)[slot];
@@ -221,12 +204,13 @@ public sealed partial class DefaultOutputWatcher : IDisposable
 
         private int Signal()
         {
-            owner._connections.Playback.Notify();
+            owner._windows.Endpoints.Notify();
             return 0;
         }
 
         public int OnDefaultDeviceChanged(int flow, int role, nint defaultDeviceId)
         {
+            if (flow == RenderFlow) owner._windows.Endpoints.Notify();
             owner.OnDefaultDeviceChanged(flow, role);
             return 0;
         }

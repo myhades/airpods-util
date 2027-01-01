@@ -27,32 +27,6 @@ public enum DeviceChange
     StemModes = 1 << 11,
 }
 
-/// <summary>Features reported over AAP or in the model baseline; features in neither are hidden.</summary>
-[Flags]
-public enum DeviceCapabilities
-{
-    None = 0,
-    /// <summary>Listening mode 0x0D: Off, Noise Cancellation, Transparency.</summary>
-    ListeningMode = 1 << 0,
-    /// <summary>Adaptive listening mode: adaptive strength 0x2E reported, or listening mode 4 seen.</summary>
-    Adaptive = 1 << 1,
-    EarDetection = 1 << 2,
-    ConversationAwareness = 1 << 3,
-    OneBudAnc = 1 << 4,
-    PersonalizedVolume = 1 << 5,
-    AllowOff = 1 << 6,
-    MicSide = 1 << 7,
-    PressSpeed = 1 << 8,
-    HoldDuration = 1 << 9,
-    ToneVolume = 1 << 10,
-    /// <summary>Hearing aid 0x2C reported (enrollment is <see cref="DeviceState.HearingAidEnrolled"/>).</summary>
-    HearingAid = 1 << 11,
-    /// <summary>Heart-rate state 0x30 reported, or a heart-rate reading arrived.</summary>
-    HeartRate = 1 << 12,
-    /// <summary>Media Assist record (AAP 0x53) reported.</summary>
-    MediaAssist = 1 << 13,
-}
-
 public enum SessionStatus
 {
     Initializing,
@@ -129,6 +103,16 @@ public readonly record struct Battery(byte? Percent, BatteryStatus Status, bool 
 /// </summary>
 internal sealed record PodSettings
 {
+    internal sealed record EqualizerSnapshot(bool Enabled, byte Low, byte Mid, byte High);
+    public EqualizerSnapshot? Equalizer { get; init; }
+    public bool? SleepDetection { get; init; }
+    public bool? ChargeLimit { get; init; }
+    public bool? Swipe { get; init; }
+    public byte? SwipeInterval { get; init; }
+    public bool? MuteTwice { get; init; }
+    public string? Serial { get; init; }
+    public string? Firmware { get; init; }
+
     public static readonly PodSettings None = new();
 
     public ListeningMode? ListeningMode { get; init; }
@@ -182,6 +166,7 @@ public sealed class DeviceState
     // ListeningModeQuietMs after the last request or report, then the device's latest report wins.
     private readonly List<(int Id, byte Mode)> _sentModes = [];
     private int _sentModeId;
+    internal bool ListeningModeRequestedHere { get; private set; }
     private long _sentModesUntil;
     // Latest listening mode the device reported (applied or not); 0 = none yet.
     private byte _deviceMode;
@@ -281,7 +266,23 @@ public sealed class DeviceState
     internal bool? HearingAssist => Flag(Aap.HearingAssistId);
 
     /// <summary>Conversation-awareness level (0x4B byte 9).</summary>
-    public byte? ConversationLevel { get; internal set; }
+    public byte? ConversationLevel { get; private set; }
+    internal bool ConversationActive { get; private set; }
+    internal long ConversationEndedAt { get; private set; } = -1;
+    internal void ReportConversation(byte level)
+    {
+        byte? previous = ConversationLevel;
+        ConversationLevel = level;
+        if (level is >= 1 and <= 7) ConversationActive = true;
+        // Level 8 begins restoration, 9 completes it. Intermediate reports
+        // such as 11 do not end a conversation.
+        if (level is 8 or 9)
+        {
+            if (ConversationActive || (level == 9 && previous == 8 && ConversationEndedAt >= 0))
+                ConversationEndedAt = Environment.TickCount64;
+            ConversationActive = false;
+        }
+    }
 
     public HeartRateStatus HeartRate { get; internal set; }
     public byte? HeartRateBpm { get; internal set; }
@@ -315,6 +316,14 @@ public sealed class DeviceState
     /// <summary>Pod settings this session reported or wrote, the rest from <paramref name="fallback"/>.</summary>
     internal PodSettings GetPodSettings(PodSettings fallback) => new()
     {
+        Equalizer = Equalizer is { } eq ? new(eq.Enabled, eq.Low, eq.Mid, eq.High) : fallback.Equalizer,
+        SleepDetection = SleepDetection ?? fallback.SleepDetection,
+        ChargeLimit = ChargeLimit ?? fallback.ChargeLimit,
+        Swipe = Swipe ?? fallback.Swipe,
+        SwipeInterval = SwipeInterval ?? fallback.SwipeInterval,
+        MuteTwice = MuteTwice ?? fallback.MuteTwice,
+        Serial = string.IsNullOrEmpty(Serial) ? fallback.Serial : Serial,
+        Firmware = string.IsNullOrEmpty(Firmware) ? fallback.Firmware : Firmware,
         ListeningMode = ListeningMode ?? fallback.ListeningMode,
         ConversationAwareness = ConversationAwareness ?? fallback.ConversationAwareness,
         PersonalizedVolume = PersonalizedVolume ?? fallback.PersonalizedVolume,
@@ -341,7 +350,14 @@ public sealed class DeviceState
         {
             return false;
         }
+        if (id == Aap.ListeningModeId)
+            ListeningModeRequestedHere = _sentModes.Count > 0 && _sentModes[^1].Mode == value;
         _settings[id] = value;
+        if (id == Aap.ConversationAwarenessId && ConversationAwareness == false)
+        {
+            ConversationActive = false;
+            ConversationLevel = null;
+        }
         return true;
     }
 
@@ -421,12 +437,16 @@ public sealed class DeviceState
     /// </summary>
     internal bool ReportListeningMode(byte value)
     {
+        if (_deviceMode != value)
+            Log.Info("aap", $"Listening mode RX {_deviceMode}->{value}, pending={_sentModes.Count}, allowOff={AllowOff}, cycle={StemModes}, awareness={ConversationAwareness}, conversation={ConversationActive}, level={ConversationLevel}");
         _deviceMode = value;
+        bool requestedHere = false;
         if (_sentModes.Count > 0)
         {
             int index = _sentModes.FindIndex(e => e.Mode == value);
             if (index >= 0)
             {
+                requestedHere = true;
                 _sentModes.RemoveRange(0, index + 1);
             }
             if (_sentModes.Count > 0)
@@ -437,7 +457,9 @@ public sealed class DeviceState
             }
             Log.Info("aap", $"listening mode {value} reported, all sent modes confirmed");
         }
-        return SetSetting(Aap.ListeningModeId, value);
+        bool changed = SetSetting(Aap.ListeningModeId, value);
+        if (changed) ListeningModeRequestedHere = requestedHere;
+        return changed;
     }
 
     /// <summary>Drops timed-out sent modes for the device's latest report; WaitMs is the time to the next check, 0 if none.</summary>

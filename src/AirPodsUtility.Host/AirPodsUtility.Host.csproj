@@ -24,11 +24,13 @@
     <Compile Include="..\Shared\UsbIp.cs" Link="Shared\UsbIp.cs" />
     <Using Include="AirPodsUtility.Host.Core.Log" Alias="Log" />
     <Content Include="..\..\.build\native\bin\*.dll" Exclude="..\..\.build\native\bin\deepfilter.dll;..\..\.build\native\bin\webrtc_apm.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\.build\native\bin\FDK-AAC-NOTICE.txt" Condition="Exists('..\..\.build\native\bin\FDK-AAC-NOTICE.txt')" Link="licenses\FDK-AAC-NOTICE.txt" CopyToOutputDirectory="PreserveNewest" />
     <!-- Mic mode models, downloaded (native\fetch-models.ps1) -->
     <Content Include="..\..\.build\native\bin\models\dpdfnet2_48khz_hr.onnx" Link="models\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\.build\native\bin\models\fevd_gtcrn_spec.onnx" Link="models\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\LICENSE" Link="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\licenses\THIRD-PARTY-NOTICES.txt;..\..\licenses\CREDITS.md;..\..\licenses\PROVENANCE.txt" Link="licenses\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <EmbeddedResource Include="Ui/OverlayLabels.json" LogicalName="OverlayLabels.json" />
     <Content Include="Assets\locales\*.json" Link="locales\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 

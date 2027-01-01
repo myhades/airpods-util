@@ -70,7 +70,12 @@ internal static class Protocol
     public const byte Retry = 0x21;
     public const byte SetHdVoice = 0x27;
     // Address (u64 LE) and enabled (0/1). Reply carries success (0/1).
+    public const byte IncomingSetup = 0x2B;
+    public const byte AudioLatency = 0x2C;
+    public const byte SetStartupGuard = 0x2A;
     public const byte SetSeamless = 0x28;
+    // Address and monotonic request timestamp. No caller-supplied device path.
+    public const byte RepairRender = 0x29;
 
     public const int MaxAapPacket = 1691;
     public const int MaxPcm = 65536;

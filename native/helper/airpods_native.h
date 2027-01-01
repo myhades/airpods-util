@@ -12,6 +12,8 @@ extern "C" {
 // payload AFTER the 2-byte company ID (so data[0] == 0x07). Called on a background thread;
 // the callee must return quickly and must not call apu_ble_stop from inside the callback.
 // addressType: 0 = public, 1 = random.
+// Null data with length zero signals an asynchronous stop. addressType
+// carries watcher status and rssi carries BluetoothError (possibly Success).
 typedef void (__stdcall *apu_adv_cb)(void* ctx, uint64_t address, uint8_t addressType,
                                      int16_t rssi, const uint8_t* data, uint32_t length);
 // Starts a PASSIVE BLE scan (never sends scan requests). Returns HRESULT (S_OK, or failure e.g.

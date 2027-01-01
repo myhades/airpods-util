@@ -50,7 +50,8 @@ apu_adv_cb g_callback;
 void* g_context;
 // Raw ABI pointer instead of a winrt object: no static destructor releasing COM under the loader lock.
 void* g_watcher;
-winrt::event_token g_receivedToken;
+winrt::event_token g_receivedToken, g_stoppedToken;
+uint64_t g_scanGeneration; // guarded by g_callbackLock
 
 using PlaybackStatus = GlobalSystemMediaTransportControlsSessionPlaybackStatus;
 
@@ -118,6 +119,7 @@ void on_received(BluetoothLEAdvertisementWatcher const&, BluetoothLEAdvertisemen
 void set_callback(apu_adv_cb callback, void* context)
 {
     AcquireSRWLockExclusive(&g_callbackLock);
+    ++g_scanGeneration;
     g_callback = callback;
     g_context = context;
     ReleaseSRWLockExclusive(&g_callbackLock);
@@ -430,6 +432,18 @@ int32_t __stdcall apu_ble_start(apu_adv_cb callback, void* ctx)
             filter.Data(prefix);
             watcher.AdvertisementFilter().Advertisement().ManufacturerData().Append(filter);
             set_callback(callback, ctx);
+            AcquireSRWLockExclusive(&g_callbackLock);
+            const auto generation = ++g_scanGeneration;
+            ReleaseSRWLockExclusive(&g_callbackLock);
+            g_stoppedToken = watcher.Stopped([generation](BluetoothLEAdvertisementWatcher const& sender,
+                BluetoothLEAdvertisementWatcherStoppedEventArgs const& args) {
+                const auto status = static_cast<uint8_t>(sender.Status());
+                const auto error = static_cast<int16_t>(args.Error());
+                AcquireSRWLockExclusive(&g_callbackLock);
+                if (g_callback && generation == g_scanGeneration)
+                    g_callback(g_context, 0, status, error, nullptr, 0);
+                ReleaseSRWLockExclusive(&g_callbackLock);
+            });
             g_receivedToken = watcher.Received(&on_received);
             watcher.Start();
             g_watcher = winrt::detach_abi(watcher);
@@ -451,6 +465,7 @@ void __stdcall apu_ble_stop(void)
         winrt::attach_abi(watcher, g_watcher);
         g_watcher = nullptr;
         try {
+            watcher.Stopped(g_stoppedToken);
             watcher.Received(g_receivedToken);
             watcher.Stop();
         } catch (...) {

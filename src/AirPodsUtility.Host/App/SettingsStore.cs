@@ -21,6 +21,21 @@ public sealed record HostSettings
     [JsonPropertyName("chargingNotifications")]
     public bool? ChargingNotificationPreference { get; init; }
     [JsonIgnore] public bool ChargingNotifications => ChargingNotificationPreference ?? true;
+    public bool LeftHoldConversation { get; init; }
+    public bool RightHoldConversation { get; init; }
+    [JsonIgnore] public bool CustomHold => LeftHoldConversation || RightHoldConversation;
+    public bool LastConnectedOnly { get; init; }
+    [JsonIgnore] internal bool AllowPlaybackReturn => ReconnectOnPlayback && !LastConnectedOnly;
+
+    internal static bool StartupGuard(ulong address)
+    {
+        try
+        {
+            return Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\AirPodsUtility", $"StartupGuard-{address:X12}", null) is 1;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { return false; }
+    }
+
     public bool ReconnectOnPlayback { get; init; }
 
     internal static bool SupportsSeamless(ulong address) => SeamlessMode(address) == "Apple";
@@ -38,8 +53,8 @@ public sealed record HostSettings
         return null;
     }
 
-    /// <summary>Low audio latency: Windows' sound stream to the pair is kept running.</summary>
-    public bool LowLatency { get; init; }
+    // Only the opt-in A3065 endpoint has a spatial processor installed.
+    public string SpatialMode { get; init; } = "headTracked";
     /// <summary>Low mic latency: the AirPods mic (or HD voice link) streams all the time.</summary>
     public bool LowLatencyMic { get; init; }
     /// <summary>Microphone mode saved for this pair.</summary>
@@ -72,6 +87,7 @@ public sealed record UiPrefs
     public double WindowHeight { get; init; } = 640;
     [JsonPropertyName("headless")] // Preserve the installed tray preference.
     public bool HideTray { get; init; }
+    public string LogLevel { get; init; } = "info";
     public bool ExtraConnectionsDisabled { get; init; }
     [JsonIgnore] public bool ExtraConnections => !ExtraConnectionsDisabled;
     public bool OverlayDisabled { get; init; }
@@ -529,6 +545,8 @@ public sealed class SettingsStore
     // to 0 instead of its default, and 0 is never a valid duck percent.
     private static HostSettings Normalize(ulong address, HostSettings settings)
     {
+        if (settings.SpatialMode is not ("fixed" or "headTracked" or "off"))
+            settings = settings with { SpatialMode = "headTracked" };
         if (settings.DuckPercent == 0)
         {
             settings = settings with { DuckPercent = HostSettings.DefaultDuckPercent };

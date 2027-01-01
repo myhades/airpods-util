@@ -4,6 +4,10 @@ using System.Threading.Channels;
 using AirPodsUtility.Host.Audio;
 using AirPodsUtility.Host.Core;
 using AirPodsUtility.Host.Ui;
+using RepairPolicy = AirPodsUtility.Service.RenderRepair;
+
+// Synthetic reports must never enter the running client's diagnostic log.
+Log.SetLevel("off");
 
 static async Task TestPlaybackAsync(CancellationToken ct)
 {
@@ -29,14 +33,20 @@ static async Task TestPlaybackAsync(CancellationToken ct)
     if (migration.CanSample(260) || !migration.CanSample(1200) || migration.Accept(3) || migration.Accept(3) ||
         migration.Accept(0) || migration.Accept(0) || migration.Accept(3) || !migration.Accept(3))
         throw new InvalidOperationException("Migrated renderer is not a new playback edge");
-    var pending = new MediaReturnGate();
-    foreach (int i in new[] { 0, 0, 3, 3, 3 })
-        if (pending.Accept(i, nearby: false)) throw new InvalidOperationException("Stale proximity return");
-    if (!pending.Confirming || !pending.Accept(3) || pending.Accept(3))
+    var pending = new MediaReturnCycle(address);
+    pending.Prepared();
+    pending.BeginWatch();
+    int watch = pending.Return(6000);
+    if (pending.CanRequest(100, false, -6000) || pending.Connecting || pending.CanRequest(6000, true, -6000))
+        throw new InvalidOperationException("Stale proximity must not start a connection or HUD");
+    if (!pending.CanRequest(5999, true, -6000) || pending.Deadline != 6000 ||
+        !pending.StartConnection(watch, 5999) || pending.StartConnection(watch, 5999))
         throw new InvalidOperationException("Late proximity lost or repeated the playback edge");
-    foreach (int i in new[] { 0, 0, 3, 3, 0 })
-        if (pending.Accept(i, nearby: false)) throw new InvalidOperationException("No fresh proximity");
-    if (pending.Accept(0) || pending.Accept(3)) throw new InvalidOperationException("Revived a stopped player");
+    pending.Pause(watch);
+    if (!pending.Connecting || pending.Restored(6001)) throw new InvalidOperationException("Late endpoint after timeout");
+    pending.Arm(watch);
+    if (pending.Connecting || pending.CanRequest(6002, true, -6000) || pending.StartConnection(watch, 6002))
+        throw new InvalidOperationException("Revived a stopped player");
     var gate = new MediaReturnGate();
     foreach (int intent in new[] { 3, 3, 3, -1, 3, 3, 0, 0, 1, 2, 4, 3, 1, 3 })
         if (gate.Accept(intent)) throw new InvalidOperationException("False media return");
@@ -99,6 +109,39 @@ static async Task TestPlaybackAsync(CancellationToken ct)
     try { await cancelled; throw new InvalidOperationException("Cancellation ignored"); }
     catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
     if (requests != 1) throw new InvalidOperationException("Retried after cancellation");
+    const string node = @"BTHENUM\{0000110B-0000-1000-8000-00805F9B34FB}_VID&0001004C_PID&2027\4&3C2240C&0&00000000007B_C00000000";
+    byte[] report = [4,0,4,0,0x1d,0,0,0,0,0,0, .. "Left pair\0A3065\0"u8];
+    var otherNode = node.Replace("2027","2014").Replace("007B_", "007C_");
+    if (!RepairPolicy.Recognize(report) || RepairPolicy.Recognize(report.AsSpan(0, report.Length - 1)) ||
+        RepairPolicy.Match(address+1, "{1}." + otherNode) != otherNode ||
+        RepairPolicy.Match(address, "{1}." + node.Replace("2027","FFFF")) != null ||
+        RepairPolicy.Match(address, "{1}." + node, false) != null)
+        throw new InvalidOperationException("AirPods identification");
+    if (RepairPolicy.Match(address, "{1}." + node) != node ||
+        RepairPolicy.Match(address+1, "{1}." + node) != null ||
+        RepairPolicy.Match(address, "{1}." + node.Replace("110B","111E")) != null ||
+        RepairPolicy.Match(address, "{1}." + node.Replace("004C","8087")) != null ||
+        RepairPolicy.Match(address, "{1}." + node.Replace("3C2240C","*")) != null ||
+        !RepairPolicy.Stable(30000, 1000, 2000, true, 0, 29500) ||
+        RepairPolicy.Stable(30000, 29000, 2000, false, 0, 29500) ||
+        RepairPolicy.Stable(30000, 1000, 29000, true, 0, 29500) ||
+        RepairPolicy.Stable(30000, 1000, 2000, false, 31000, 29500) ||
+        RepairPolicy.Stable(30000, 1000, 2000, false, 0, 27000))
+        throw new InvalidOperationException("Render repair constraints");
+    foreach (string scenario in new[] { "healthy", "cold", "unknown", "standby", "failed", "late", "stuck" })
+    {
+        int calls = 0, repairs = 0;
+        bool? ready = scenario == "unknown" ? null : scenario == "healthy";
+        var endpoints = new PlaybackEndpoints(_ => ready, _ =>
+        {
+            if (++calls == 2 && scenario == "late") ready = true;
+            return scenario == "failed" ? -1 : 0;
+        });
+        await endpoints.EnsureAsync(address, scenario != "cold", CancellationToken.None, 2, 2, 2,
+            scenario == "standby", _ => { ++repairs; ready = true; return Task.CompletedTask; }, 2);
+        if (repairs != (scenario == "stuck" ? 1 : 0)) throw new InvalidOperationException($"Unexpected repair: {scenario}");
+    }
+    Console.WriteLine("Passed targeted render repair, timing, isolation and playback exclusions");
     Console.WriteLine("Passed render activation, unplug, unrelated events, bounded retries and cancellation");
 }
 
@@ -206,6 +249,26 @@ static void TestOverlayAlerts()
     if (Change(pass, 9200, true) || !Change(anc, 9300, true) || gate.Take(state, true, 9300) != anc)
         throw new Exception("AirPods Max mode notification failed");
 
+    void Conversation(byte level) => Aap.Apply([4,0,4,0,0x4B,0,2,0,1,level], state);
+    Wear(0, 0, 0);
+    long tick = Environment.TickCount64;
+    if (!Change(pass, tick)) throw new Exception("Missing pending transparency");
+    Conversation(1);
+    Conversation(11);
+    if (gate.Take(state, false, tick + 240) != null) throw new Exception("Announced conversation start");
+    Conversation(8);
+    Conversation(9);
+    tick = Environment.TickCount64;
+    if (Change(anc, tick) || !Change(pass, tick + 500) || gate.Take(state, false, tick + 740) != pass)
+        throw new Exception("Conversation restoration or following manual change");
+    Conversation(1);
+    if (Change(anc, tick + 800)) throw new Exception("Announced mid-conversation mode");
+    state.PushListeningMode((byte)pass);
+    state.ReportListeningMode((byte)pass);
+    if (!gate.Observe(state, false, tick + 900) || gate.Take(state, false, tick + 1140) != pass)
+        throw new Exception("Suppressed an explicit listening request");
+    Conversation(9);
+
     static Battery Bud(byte pct) => new(pct, BatteryStatus.Discharging);
     var full = new FullChargeAlert();
     static Battery Charging(byte n) => new(n, BatteryStatus.Charging);
@@ -243,6 +306,200 @@ static void TestOverlayAlerts()
 TestOverlayAlerts();
 
 // Use the actual host's pipe, codec, device and microphone presets without starting a radio, service or tray.
+if (args is ["--render-state", var pair] && pair.Length == 12 &&
+    ulong.TryParse(pair, System.Globalization.NumberStyles.HexNumber, null, out var addressToInspect))
+{
+    Console.WriteLine(await Task.Run(() => DefaultOutputWatcher.DescribeRender(addressToInspect)));
+    return;
+}
+if (args is ["--fc-replay", var filePath, var peerId, var sinceDate])
+{
+    FastConnectReplay.Run(filePath, peerId, DateTime.Parse(sinceDate, System.Globalization.CultureInfo.InvariantCulture));
+    return;
+}
+
+if (args is ["--presence"])
+{
+    bool? present = null;
+    using var listener = new HostWindow(() => { }, () => { }, _ => { }, score => present = score >= 6);
+    long deadline = Environment.TickCount64 + 3000;
+    while (present == null && Environment.TickCount64 < deadline)
+    {
+        System.Windows.Forms.Application.DoEvents();
+        Thread.Sleep(10);
+    }
+    Console.WriteLine($"Session presence: {present}");
+    if (!present.HasValue) throw new InvalidOperationException("Missing session presence notification");
+    return;
+}
+
+if (args is ["--routing"])
+{
+    Log.SetLevel("off");
+    DidChecks.Run();
+    AudioChannelChecks.Run();
+    var input = new AirPodsUtility.Host.Core.HostActivity();
+    if (input.Sample(30000, 30000, true) != 2 || input.Sample(31000, 0, true) != 7 ||
+        input.Sample(35999, 0, true) != 7 || input.Sample(36000, 0, true) != 6 ||
+        input.Sample(61000, 25000, true) != 2 || input.Sample(541000, 505000, true) != 1)
+        throw new Exception("Input score baseline / critical interval / inactivity");
+    foreach (byte? scores in new byte?[] { null, 0, 0x11, 0x12, 0x21, 0x22, 0x16, 0x17, 0x81 })
+    {
+        var occupied = new AirPodsUtility.Host.Nearby.CaseCycle();
+        occupied.Linked();
+        object? Sight(byte stream, byte? value) => occupied.Observe(false, false, false, stream, true, true, value);
+        if (Sight(8, scores) != null) throw new Exception("Loss is not a request");
+        occupied.Activity(true);
+        if ((Sight(8, scores) != null) != (scores is 0x11 or 0x12 or 0x21) || Sight(8, scores) != null)
+            throw new Exception("Dual activity qualification");
+        Sight(9, scores);
+        if (occupied.Opportunity != null || Sight(8, 0x11) != null) throw new Exception("Playback revoked preparation");
+    }
+    var waiting = new AirPodsUtility.Host.Nearby.CaseCycle();
+    object? SamplePair(byte state, byte? scores) => waiting.Observe(false, false, false, state, true, true, scores);
+    SamplePair(8, 0x16);
+    waiting.Activity(true);
+    if (SamplePair(8, 0x16) != null || SamplePair(8, 0x12) == null)
+        throw new Exception("Incumbent became idle during user activity");
+    waiting.Linked();
+    SamplePair(8, 0x12);
+    waiting.Activity(true);
+    if (SamplePair(9, 0x12) != null || SamplePair(8, 0x12) != null)
+        throw new Exception("Remote playback cancels pending input");
+    waiting.Activity(true);
+    waiting.LostSight();
+    if (SamplePair(8, 0x12) != null) throw new Exception("Visibility gap retained user intent");
+    waiting.ManualDisconnect();
+    SamplePair(8, 0x12);
+    waiting.Activity(true);
+    if (SamplePair(8, 0x12) != null) throw new Exception("Activity undid explicit disconnect");
+    var opening = new AirPodsUtility.Host.Nearby.CaseCycle();
+    if (opening.Observe(true, false, false, 0) != null)
+        throw new InvalidOperationException("Startup sighting triggered preparation");
+    foreach (byte? state in new byte?[] { null, 1, 4, 8, 12 })
+    {
+        opening.Observe(false, true, false, 0);
+        if (opening.Observe(true, true, false, state) != null ||
+            opening.Observe(true, false, false, 0) != null)
+            throw new InvalidOperationException("Busy, ambiguous or later idle report triggered preparation");
+    }
+    opening.Observe(false, true, false, 0);
+    if (opening.Observe(true, true, false, 0) == null ||
+        opening.Observe(true, false, false, 0) != null)
+        throw new InvalidOperationException("Expected one request per opening");
+    opening.Observe(true, false, false, 4);
+    if (opening.Opportunity != null) throw new InvalidOperationException("Stale opportunity after host joined");
+    opening.Observe(false, true, false, 0);
+    opening.Reset();
+    if (opening.Observe(true, true, false, 0) != null) throw new InvalidOperationException("Radio restart");
+    opening.Observe(false, true, true, 0);
+    if (opening.Observe(true, true, true, 0) != null || opening.Observe(true, false, false, 0) != null)
+        throw new InvalidOperationException("Drop after opening must not re-page");
+    opening.Reset();
+    opening.Observe(true, false, false, 0, worn: true, active: false);
+    opening.Activity(true);
+    if (opening.Observe(true, false, false, 0, worn: true) == null ||
+        opening.Observe(true, false, false, 0, worn: true) != null)
+        throw new InvalidOperationException("Host return should consume one fresh idle sighting");
+    opening.Reset();
+    opening.Observe(true, false, false, 0, worn: true, active: false);
+    opening.Activity(true);
+    if (opening.Observe(true, false, false, 8, worn: true) != null ||
+        opening.Observe(true, false, false, 0, worn: true) != null)
+        throw new InvalidOperationException("Another source invalidates host return");
+    opening.Reset();
+    if (opening.Observe(true, true, false, 0) != null ||
+        opening.Observe(true, false, false, 0, worn: true) == null)
+        throw new InvalidOperationException("Wear after unseen closure");
+    opening.Reset();
+    if (opening.Observe(true, false, false, 4, worn: true) != null ||
+        opening.Observe(true, false, false, 0, worn: true) == null)
+        throw new InvalidOperationException("Sole remote host left");
+    opening.Linked();
+    opening.Observe(true, false, false, 4, worn: true);
+    if (opening.Observe(true, false, false, 0, worn: true) != null)
+        throw new InvalidOperationException("Local loss must not re-page");
+    opening.ManualDisconnect();
+    opening.Reset();
+    opening.Observe(true, false, false, 0, worn: true, active: false);
+    opening.Activity(true);
+    if (opening.Observe(true, false, false, 0, worn: true) != null)
+        throw new InvalidOperationException("Resume undid manual disconnect");
+    opening.Observe(false, true, false, 0);
+    if (opening.Observe(true, true, false, 0) == null)
+        throw new InvalidOperationException("New case cycle did not release manual disconnect");
+    var grace = new MediaReturnCycle(123);
+    grace.Prepared();
+    int retiring = grace.Retire();
+    if (!grace.CanFollowRender || !grace.BeginWatch() || grace.CanFollowRender)
+        throw new InvalidOperationException("Volume owner lost during retirement or standby takeover");
+    grace.Arm(retiring);
+    if (grace.CanFollowRender) throw new InvalidOperationException("Stale retirement replaced active watch");
+    grace.EndWatch();
+    if (!grace.CanFollowRender) throw new InvalidOperationException("Physical volume listener not eligible");
+    using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    await GuardChecks.RunAsync(deadline.Token);
+    int observations = 0;
+    var outage = new PlaybackEndpoints(_ => Interlocked.Increment(ref observations) == 1 ? false : null,
+        _ => throw new InvalidOperationException());
+    if (await outage.ObserveAsync(123, true, TimeSpan.FromMilliseconds(50), deadline.Token) != null)
+        throw new InvalidOperationException("Failed final read must override an earlier inactive snapshot");
+    var uncertain = new PlaybackEndpoints(_ => null, _ => throw new InvalidOperationException());
+    if (await uncertain.ObserveAsync(123, true, TimeSpan.Zero, deadline.Token) != null ||
+        await uncertain.WaitAsync(123, false, TimeSpan.Zero, deadline.Token))
+        throw new InvalidOperationException("Failed snapshot was reported as unplugged");
+    await TestPlaybackAsync(deadline.Token);
+    return;
+}
+if (args is ["--spatial", ..])
+{
+    Log.SetLevel("off");
+    await SpatialChecks.RunAsync(args[1..]);
+    return;
+}
+if (args is ["--overlay-labels", var folder])
+{
+    var supported = Localization.Load(folder) ?? throw new Exception("Missing languages");
+    if (!supported.Files.Keys.SequenceEqual(["de-DE", "en-US", "es-ES", "fr-FR", "ja-JP", "zh-CN", "zh-TW"]))
+        throw new Exception("Unexpected UI language set");
+    foreach (var (tag, expected) in new (string, string)[]
+    {
+        ("de_AT", "de-DE"), ("es-419", "es-ES"), ("es_MX", "es-ES"), ("fr-CA", "fr-FR"),
+        ("ja", "ja-JP"), ("en-GB", "en-US"), ("zh", "zh-CN"), ("zh-SG", "zh-CN"),
+        ("zh-Hans-HK", "zh-CN"), ("zh-Hant-CN", "zh-TW"), ("zh_Hant_TW", "zh-TW"),
+        ("zh-HK", "zh-TW"), ("ZH_mo", "zh-TW"), ("it-IT", "en-US"), ("ar-SA", "en-US"),
+        ("ko-KR", "en-US"), ("xx-ZZ", "en-US"), ("", "en-US")
+    })
+    {
+        var resolved = supported.Resolve(tag);
+        if (resolved.Code != expected || resolved.Rtl ||
+            resolved.Text("lang.title") != supported.Resolve(expected).Text("lang.title") ||
+            resolved.Overlay("Mac") != supported.Resolve(expected).Overlay("Mac"))
+            throw new Exception($"Language mismatch for {tag}, expected {expected}");
+    }
+    if (!supported.SupportedLanguages(["it-IT", "fr-CA", "fr-FR", "zh-HK", "zh-MO", "en-AU", "en-US"])
+        .SequenceEqual(["fr-FR", "zh-TW", "en-US"]))
+        throw new Exception("Language picker did not filter or deduplicate regional variants");
+    foreach (var code in supported.Files.Keys)
+    {
+        var language = supported.Resolve(code);
+        foreach (var key in new[] { "low", "caseLow", "charged", "disconnected", "other", "iPhone", "Mac", "iPad", "Apple TV" })
+        {
+            string label = language.Overlay(key, "missing");
+            if (string.IsNullOrWhiteSpace(label) || label == "missing" || label.EndsWith('…'))
+                throw new Exception($"Missing or invalid overlay label {code}/{key}");
+        }
+        foreach (var key in new[] { "nc.off", "nc.adaptive", "nc.transparency", "nc.noiseCancellation" })
+            if (language.Overlay(key, key) == key) throw new Exception($"Missing listening mode {code}/{key}");
+    }
+    if (supported.Resolve("zh-TW").Overlay("nc.adaptive") != "適應性模式" ||
+        supported.Resolve("ja-JP").Overlay("Mac") != "Macに移動しました" ||
+        supported.Resolve("en-US").Overlay("nc.off", "nc.off") != "Off")
+        throw new Exception("Localized banner fallback failed");
+    Console.WriteLine($"Passed overlay labels for {supported.Files.Count} locales");
+    return;
+}
+
 var directory = Path.GetFullPath(args.Single());
 foreach (int size in new[] { 16, 20, 24, 32, 40, 48, 64 })
 {
@@ -266,7 +523,7 @@ var locales = Localization.Load(Path.Combine(directory, "locales")) ?? throw new
 if (!locales.SupportedLanguages(["en-US", "zh-Hans-CN", "de-DE", "zh-CN", "xx-ZZ"]).SequenceEqual(["en-US", "zh-CN", "de-DE"]))
     throw new Exception("Language filtering failed");
 Console.WriteLine("System language choices: " + string.Join(", ", locales.PreferredLanguages()));
-using var host = new HostWindow(() => { }, () => { }, _ => { });
+using var host = new HostWindow(() => { }, () => { }, _ => { }, _ => { });
 var keys = new Hotkeys(host);
 keys.Pause(true);
 keys.SetDevices([0x1234567890AB, 0x1234567890AC]);
@@ -310,16 +567,16 @@ try
     const ulong address = 0x1234567890AB;
     if (!store.Ui.ExtraConnections) throw new InvalidOperationException("Connection alerts must default on");
     if (!store.Get(address).ChargingNotifications || store.Get(address).ReconnectOnPlayback) throw new InvalidOperationException("New devices should not opt in");
-    store.Set(address, HostSettings.Default with { MicMode = MicMode.WideSpectrum, LowLatency = true, ChargingNotificationPreference = false, ReconnectOnPlayback = true });
+    store.Set(address, HostSettings.Default with { MicMode = MicMode.WideSpectrum, LowLatencyMic = true, ChargingNotificationPreference = false, ReconnectOnPlayback = true });
     store.SetEarDetection(address, false);
     store.SetMicSide(address, MicSide.Left);
     store.SetStemModes(address, StemModes.Transparency | StemModes.NoiseCancellation);
     foreach (string position in new[] { "taskbar", "topLeft", "topCenter", "topRight", "bottomLeft", "bottomCenter", "bottomRight" })
     {
-        store.SetUi(store.Ui with { HideTray = false, OverlayDisabled = true, ExtraConnectionsDisabled = true, OverlayPosition = position });
+        store.SetUi(store.Ui with { LogLevel = "warning", HideTray = false, OverlayDisabled = true, ExtraConnectionsDisabled = true, OverlayPosition = position });
         var loaded = OpenStore();
         if (loaded.Get(address).ChargingNotifications || !loaded.Get(address + 1).ChargingNotifications || !loaded.Get(address).ReconnectOnPlayback || loaded.Get(address + 1).ReconnectOnPlayback ||
-            loaded.Ui != store.Ui || !loaded.Get(address).LowLatency || loaded.Get(address).MicMode != MicMode.WideSpectrum ||
+            loaded.Ui != store.Ui || !loaded.Get(address).LowLatencyMic || File.ReadAllText(file).Contains("\"lowLatency\"") || loaded.Get(address).MicMode != MicMode.WideSpectrum ||
             loaded.GetEarDetection(address) || loaded.GetMicSide(address) != MicSide.Left ||
             loaded.GetStemModes(address) != (StemModes.Transparency | StemModes.NoiseCancellation) ||
             File.ReadAllText(file).Contains("\"mic\"", StringComparison.Ordinal))
@@ -363,27 +620,58 @@ for (int i = 0; i < 2; i++)
         Aap.Apply(Aap.Setting(0x23,4), state);
         Aap.Apply(Aap.Setting(0x25,1), state);
         Aap.Apply(Aap.Setting(0x35,2), state);
+        if (Aap.Apply(Aap.Setting(0x31,1), state) != DeviceChange.None)
+            throw new InvalidOperationException("Unsupported in-case tone surfaced");
+        if (!Aap.SupportsHold("A3065") || Aap.SupportsHold(null) || Aap.SupportsHold("A3053") ||
+            HostSettings.Default.CustomHold || !(HostSettings.Default with { LeftHoldConversation = true }).CustomHold ||
+            !Aap.RawHold(3,true).SequenceEqual(Aap.Setting(0x39,11)) || Aap.RawHold(15,false)[7] != 7 ||
+            Aap.LongPressLeft([4,0,4,0,0x19,0,8,1]) != true || Aap.LongPressLeft([4,0,4,0,0x19,0,8,2]) != false ||
+            Aap.LongPressLeft([4,0,4,0,0x19,0,8,0]) != null || Aap.LongPressLeft([4,0,4,0,0x19,0,8]) != null ||
+            Enumerable.Range(5,3).Any(n => Aap.LongPressLeft([4,0,4,0,0x19,0,(byte)n,1]) != null))
+            throw new InvalidOperationException("Long press handling");
         Aap.Apply(Aap.Setting(0x3B,1), state);
         if (state.Equalizer != (true,40,50,60) || state.MuteTwice != true || state.CallFlags != 0x20 || state.SwipeInterval != 0 ||
             state.Swipe != true || state.SleepDetection != false || state.ChargeLimit != true ||
             state.Serial != "ABC" || state.Firmware != "9B47" || Aap.Rename("猫")?[7] != 3 || Aap.Rename("a\0b") != null)
             throw new InvalidOperationException("Device settings parser");
+        var snapshotSettings = state.GetPodSettings(PodSettings.None);
+        var cache = Directory.CreateTempSubdirectory("AirPodsFeatureCache-");
+        PodSettings remembered;
+        try
+        {
+            SettingsStore OpenCache() => new(cache.FullName);
+            OpenCache().SetPodSettings(device.Address, snapshotSettings);
+            remembered = OpenCache().GetPodSettings(device.Address);
+            var custom = HostSettings.Default with { RightHoldConversation = true };
+            OpenCache().Set(device.Address, custom);
+            var reloaded = OpenCache();
+            if (reloaded.Get(device.Address) is not { RightHoldConversation: true, LeftHoldConversation: false } ||
+                reloaded.Get(device.Address ^ 1UL).CustomHold)
+                throw new InvalidOperationException("Per-device long press persistence");
+        }
+        finally { cache.Delete(true); }
+        if (remembered != snapshotSettings || remembered.Equalizer?.Low != 40 || remembered.SleepDetection != false ||
+            remembered.SwipeInterval != 0 || remembered.ChargeLimit != true || remembered.MuteTwice != true)
+            throw new InvalidOperationException("Offline feature persistence");
         MessageWriter.WriteState(w, state);
         view.Post(writer.End());
-        view.Post("""{"type":"preview","page":"Devices","testDevice":true}""");
+        view.Post("""{"type":"preview","page":"Device","testDevice":true}""");
         if ((await messages.Reader.ReadAsync(timeout.Token)).Type != "device") throw new InvalidOperationException("Device navigation");
         foreach (var section in new[] { "", "Audio & Routing", "Equalizer", "Controls & Gestures", "Accessibility", "Battery", "Advanced" })
             view.Post(JsonSerializer.Serialize(new { type = "preview", section }));
         view.Post("""{"type":"preview","page":"Hotkeys"}""");
-        view.Post("""{"type":"preview","page":"Devices"}""");
+        view.Post("""{"type":"preview","page":"Device"}""");
         var offline = writer.Begin("devices");
         offline.WriteStartArray("devices");
-        MessageWriter.WriteDevice(offline, device, "notConnected", null, HostSettings.Default, PodSettings.None, true, true, MicSide.Automatic);
+        MessageWriter.WriteDevice(offline, device, "notConnected", null, HostSettings.Default, remembered, true, true, MicSide.Automatic);
         offline.WriteEndArray();
         offline.WriteNull("attached");
         view.Post(writer.End());
         view.Post("""{"type":"preview","testOffline":true}""");
         if ((await messages.Reader.ReadAsync(timeout.Token)).Type != "offline") throw new InvalidOperationException("Offline navigation");
+        view.Post("""{"type":"devices","devices":[],"attached":null}""");
+        view.Post("""{"type":"preview","testWelcome":true}""");
+        if ((await messages.Reader.ReadAsync(timeout.Token)).Type != "welcome") throw new InvalidOperationException("Welcome");
         view.Post(shortcutJson);
         view.Post("""{"type":"preview","page":"Hotkeys"}""");
         view.Post("""{"type":"preview","page":"Settings"}""");
