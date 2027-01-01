@@ -79,13 +79,14 @@ internal sealed class AirPodsUtilityService : ServiceBase
     {
         Timing.BeginPeriod();
         Log.Info("service", $"start, version {typeof(AirPodsUtilityService).Assembly.GetName().Version}");
-        EldOutput.Initialize();
+        AudioInstallation.Start();
         _engine = new Engine();
         _engine.Start();
     }
 
     protected override void OnStop()
     {
+        AudioInstallation.Stop();
         Log.Info("service", "stop");
         RequestAdditionalTime(30000);
         _engine?.Stop(restoreNative: !Engine.KeepAdapterOnStop);
@@ -183,6 +184,7 @@ internal static class ServiceSetup
     {
         Engine.Uninstalling = true;
         int stopped = Stop(keepAdapter: false);
+        AudioInstallation.Remove();
         bool exists = ServiceController.GetServices().Any(s => s.ServiceName == Name);
         if (exists && Sc("delete", Name) != 0)
         {

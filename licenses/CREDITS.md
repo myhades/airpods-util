@@ -10,7 +10,7 @@ The original GNU GPL version 3 text is in LICENSE at the repository root and LIC
 
 - [usbip-win2](https://github.com/vadimgrn/usbip-win2) by Vadym Hrynchyshyn provides the signed USB/IP drivers. Its BSD 2-Clause license is in THIRD-PARTY-NOTICES.txt.
 - [FFmpeg](https://ffmpeg.org/), [RNNoise](https://github.com/xiph/rnnoise) and [liblc3](https://github.com/google/liblc3) provide audio codecs, conversion and noise suppression. See THIRD-PARTY-NOTICES.txt for license texts. The FFmpeg DLLs may be replaced and the application may be reverse engineered to debug modifications to those libraries.
-- [Fraunhofer FDK AAC](https://github.com/mstorsjo/fdk-aac/tree/716f4394641d53f0d79c9ddac3fa93b03a49f278) provides the optional experimental AAC-ELD encoder. Builds that enable it include FDK-AAC-NOTICE.txt.
+- [Fraunhofer FDK AAC](https://github.com/mstorsjo/fdk-aac/tree/716f4394641d53f0d79c9ddac3fa93b03a49f278) provides the AAC-ELD encoder. See FDK-AAC-NOTICE.txt.
 - [ONNX Runtime](https://github.com/microsoft/onnxruntime), [DPDFNet](https://huggingface.co/Ceva-IP/DPDFNet), [FastEnhancer](https://github.com/aask1357/fastenhancer) and [GTCRN](https://github.com/Xiaobin-Rong/gtcrn) support microphone processing. See THIRD-PARTY-NOTICES.txt and native/fetch-models.ps1 for the license terms and model revisions.
 - Microsoft .NET libraries and the Windows App SDK provide the service and WinUI runtime. See THIRD-PARTY-NOTICES.txt, dotnet-THIRD-PARTY-NOTICES.txt and the Windows App SDK package notices.
 - [Inno Setup](https://github.com/jrsoftware/issrc) and its translation contributors provide the installer framework and localized setup messages.

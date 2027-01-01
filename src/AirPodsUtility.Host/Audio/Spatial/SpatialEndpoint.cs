@@ -4,7 +4,7 @@ using Microsoft.Win32;
 
 namespace AirPodsUtility.Host.Core;
 
-// One opt-in endpoint per trial installation. Never send audio over this page.
+// One bound endpoint per installation. Never send audio over this page.
 internal sealed unsafe class SpatialEndpoint : IDisposable
 {
     private readonly MemoryMappedViewAccessor _view;
@@ -41,8 +41,7 @@ internal sealed unsafe class SpatialEndpoint : IDisposable
         try
         {
             if (!Installed(address)) return null;
-            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
-                "AirPods Utility Spatial", "pose.bin");
+            var path = Path.Combine(AppContext.BaseDirectory, "audio", "pose.bin");
             using var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
             if (file.Length != 96) return null;
             using var map = MemoryMappedFile.CreateFromFile(file, null, file.Length, MemoryMappedFileAccess.ReadWrite,

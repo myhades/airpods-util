@@ -8,7 +8,8 @@ namespace AirPodsUtility.Service;
 // (LocalService) may map the endpoint's post-effect stereo samples.
 internal sealed unsafe class EldOutput : IDisposable
 {
-    const string Key = @"SOFTWARE\AirPodsUtility\Spatial";
+    const string Key = EndpointEffects.Config;
+    static readonly Lock Binding = new();
     const int Capacity = 8192;
     const int Bytes = 64 + Capacity * 8;
     static nint _map;
@@ -39,13 +40,27 @@ internal sealed unsafe class EldOutput : IDisposable
     [DllImport("airpods_native.dll")] static extern void apu_eld_release(nint h);
     [DllImport("airpods_native.dll")] static extern int apu_eld_encode(nint h, short[] pcm, [Out] byte[] au);
 
-    internal static void Initialize()
+    internal static void Initialize(string? binding)
     {
+        lock (Binding) InitializeLocked(binding);
+    }
+
+    static void InitializeLocked(string? binding)
+    {
+        if (binding != null && _page != null && binding == $"{_pair:X12}") return;
+        Volatile.Write(ref _mode, 0);
+        _pair = 0;
+        if (binding == null) return;
         try
         {
             using var k = Registry.LocalMachine.OpenSubKey(Key);
-            if (!ulong.TryParse(k?.GetValue("Pair") as string, System.Globalization.NumberStyles.HexNumber,
+            if (k?.GetValue("Pair") as string != binding || !ulong.TryParse(binding, System.Globalization.NumberStyles.HexNumber,
                 null, out _pair) || _pair == 0) return;
+            if (_page != null)
+            {
+                Volatile.Write(ref _mode, ReadMode(k!));
+                return;
+            }
             var test = apu_eld_create();
             if (test == 0) return;
             apu_eld_release(test);
@@ -58,7 +73,7 @@ internal sealed unsafe class EldOutput : IDisposable
                 _page = (long*)MapViewOfFile(_map, 6, 0, 0, Bytes);
                 if (_page == null) { CloseHandle(_map); return; }
                 Volatile.Write(ref _page[0], 0);
-                _mode = k!.GetValue($"Latency-{_pair:X12}") switch { 60 => 60, 30 => 30, _ => 0 };
+                Volatile.Write(ref _mode, ReadMode(k!));
                 Log.Info("eld", $"endpoint bridge ready, target={_mode}");
             }
             finally { LocalFree(sd); }
@@ -66,7 +81,15 @@ internal sealed unsafe class EldOutput : IDisposable
         catch (Exception ex) { Log.Warn("eld", $"endpoint bridge disabled: {ex.Message}"); }
     }
 
+    static int ReadMode(RegistryKey key) =>
+        key.GetValue($"Latency-{_pair:X12}") switch { 60 => 60, 30 => 30, _ => 0 };
+
     internal static bool SetMode(ulong address, byte value)
+    {
+        lock (Binding) return SetModeLocked(address, value);
+    }
+
+    static bool SetModeLocked(ulong address, byte value)
     {
         if (address != _pair || address == 0 || value is not (0 or 30 or 60) || (value != 0 && _page == null)) return false;
         try

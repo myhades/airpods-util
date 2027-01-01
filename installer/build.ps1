@@ -1,5 +1,7 @@
 # Builds the native DLLs, the WinUI client, the app and the service, and packs them into dist\airpods-util-setup.exe.
+#requires -Version 7.0
 param(
+    [string]$FdkSource = $env:APU_FDK_SOURCE,
     [switch]$SkipNative # never build the native DLLs (use .build\native\bin as is)
 )
 $ErrorActionPreference = 'Stop'
@@ -20,13 +22,16 @@ function Invoke-Script([string]$Script) {
 }
 
 if (-not $SkipNative) {
+    if (!$FdkSource) { throw 'Specify -FdkSource with the unmodified FDK AAC sources.' }
+    & $shell -NoProfile -File "$root/native/build-eld-helper.ps1" -FdkSource $FdkSource
+    if ($LASTEXITCODE) { throw 'AAC-ELD build failed' }
+    Invoke-Script 'native\spatial\Build.ps1'
     $nativeBin = Join-Path $build 'native\bin'
     # Downloaded mic models that AirPodsUtility.Host.csproj ships from models\.
     $fetched = 'dpdfnet2_48khz_hr', 'fevd_gtcrn_spec'
     $native = @(
         @{ Script = 'native\build-ffmpeg.ps1'; Outputs = 'avcodec-61.dll', 'avutil-59.dll', 'swresample-5.dll' },
         @{ Script = 'native\build-rnnoise.ps1'; Outputs = 'rnnoise.dll' },
-        @{ Script = 'native\build-helper.ps1'; Outputs = 'airpods_native.dll' },
         @{ Script = 'native\fetch-models.ps1'; Outputs = @('onnxruntime.dll') + ($fetched | ForEach-Object { "models\$_.onnx" }) }
     )
     foreach ($step in $native) {
@@ -38,6 +43,20 @@ if (-not $SkipNative) {
         }
     }
 }
+
+# A cached helper built without FDK has the same name but cannot encode ELD.
+$nativeBin = Join-Path $build 'native\bin'
+foreach ($file in 'avcodec-61.dll','avutil-59.dll','swresample-5.dll','rnnoise.dll','onnxruntime.dll',
+    'models\dpdfnet2_48khz_hr.onnx','models\fevd_gtcrn_spec.onnx','FDK-AAC-NOTICE.txt','airpods_native.dll','..\..\spatial-apo\Endpoint.dll') {
+    if (!(Get-Item -LiteralPath (Join-Path $nativeBin $file)).Length) { throw "Missing $file" }
+}
+$helper = [Runtime.InteropServices.NativeLibrary]::Load((Join-Path $nativeBin 'airpods_native.dll'))
+try {
+    foreach ($symbol in 'apu_eld_create','apu_eld_encode','apu_eld_release') {
+        [void][Runtime.InteropServices.NativeLibrary]::GetExport($helper, $symbol)
+    }
+} finally { [Runtime.InteropServices.NativeLibrary]::Free($helper) }
+[IO.File]::WriteAllBytes("$build/spatial-apo/pose.bin", [byte[]]::new(96))
 
 # usbip-win2 installer for Setup; downloaded again only when its SHA-256 does not match.
 Invoke-Script 'native\fetch-usbip.ps1'

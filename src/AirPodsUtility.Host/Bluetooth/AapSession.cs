@@ -75,8 +75,8 @@ public sealed class AapSession : IAsyncDisposable
     private Task<SessionEnd> _readLoop = Task.FromResult(SessionEnd.Closed);
     private int _streamSequence;
     private byte NextSequence() => unchecked((byte)Interlocked.Increment(ref _streamSequence));
-    private readonly HeadTracking? _tracking;
-    private readonly SpatialEndpoint? _endpoint;
+    private HeadTracking? _tracking;
+    private SpatialEndpoint? _endpoint;
     private volatile bool _endpointAudible;
     internal bool EndpointAudible => _endpointAudible;
 
@@ -907,6 +907,9 @@ public sealed class AapSession : IAsyncDisposable
                 await CloseWithoutInitialReportAsync(ct).ConfigureAwait(false);
                 return;
             }
+            // A new pairing may have published its A2DP endpoint during the handshake.
+            if (_tracking == null && (_endpoint = SpatialEndpoint.Open(Address)) != null)
+                _tracking = new(start => WriteAsync(Aap.MotionStream(NextSequence(), start)), _endpoint);
             SetStatus(SessionStatus.Ready);
             await ConfigureRoutingAsync().ConfigureAwait(false);
             _endpoint?.Watch(active =>

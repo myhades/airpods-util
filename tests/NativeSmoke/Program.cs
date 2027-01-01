@@ -8,6 +8,7 @@ using RepairPolicy = AirPodsUtility.Service.RenderRepair;
 
 // Synthetic reports must never enter the running client's diagnostic log.
 Log.SetLevel("off");
+EndpointChecks.Run();
 
 static async Task TestPlaybackAsync(CancellationToken ct)
 {

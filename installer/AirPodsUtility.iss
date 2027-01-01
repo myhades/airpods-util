@@ -54,6 +54,8 @@ Source: "..\.build\publish\*"; DestDir: "{app}"; Excludes: "*.pdb"; Flags: ignor
 ; Extracted to {tmp} and run by PrepareToInstall, before any file is copied.
 Source: "..\.build\deps\{#UsbipSetup}"; Flags: dontcopy
 
+#include "include\Audio.iss"
+
 [Icons]
 Name: "{autoprograms}\AirPods Utility"; Filename: "{app}\airpods-util.exe"; IconFilename: "{app}\native-ui\AirPodsUtility.ico"
 Name: "{autodesktop}\AirPods Utility"; Filename: "{app}\airpods-util.exe"; IconFilename: "{app}\native-ui\AirPodsUtility.ico"; Tasks: desktopicon
