@@ -5,6 +5,18 @@ namespace AirPodsUtility.Service;
 // change the RTP clock to implement wall-clock drift.
 internal sealed class EldTimeline
 {
+    // RTP sequence and AU index count transmitted packets. The sample clock
+    // also includes complete frames discarded while controller credits ran out.
+    internal long Skipped { get; private set; }
+    internal int SkipLate(long lateMs)
+    {
+        if (lateMs < 10) return 0;
+        int blocks = checked((int)(lateMs / 10));
+        NextMs += blocks * 10L;
+        Skipped += blocks;
+        return blocks;
+    }
+
     internal int Index { get; private set; }
     internal long NextMs { get; private set; }
     internal int RemainingMs { get; private set; }
@@ -50,7 +62,7 @@ internal sealed class EldTimeline
         dest[0] = 0x80;
         dest[1] = 0x60;
         BinaryPrimitives.WriteUInt16BigEndian(dest[2..], sequence);
-        BinaryPrimitives.WriteUInt32BigEndian(dest[4..], unchecked((uint)Index * 480));
+        BinaryPrimitives.WriteUInt32BigEndian(dest[4..], unchecked((uint)(Index + Skipped) * 480));
         BinaryPrimitives.WriteUInt32BigEndian(dest[8..], 0x11223344);
         BinaryPrimitives.WriteUInt16BigEndian(dest[12..], (ushort)(0xB000 | ((Index + 1) & 4095)));
         BinaryPrimitives.WriteUInt16BigEndian(dest[14..], (ushort)(0x1000 | au.Length));

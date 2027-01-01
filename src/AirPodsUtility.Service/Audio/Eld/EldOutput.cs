@@ -92,10 +92,14 @@ internal sealed unsafe class EldOutput : IDisposable
         Volatile.Write(ref _page[0], Environment.TickCount64 + 500);
     }
 
-    public ReadOnlySpan<byte> Pull()
+    public ReadOnlySpan<byte> Pull(int missedBlocks)
     {
         Volatile.Write(ref _page[0], Environment.TickCount64 + 500);
         long end = Volatile.Read(ref _page[1]);
+        // Advance the read cursor on the same timeline as RTP. Preserve a
+        // complete current block and never read past the post-mix writer.
+        if (missedBlocks > 0 && end > _cursor)
+            _cursor += Math.Min((long)missedBlocks, Math.Max(0, (end - _cursor) / 480 - 1)) * 480;
         long available = end - _cursor;
         if (available > 2400 || available < 0)
         {

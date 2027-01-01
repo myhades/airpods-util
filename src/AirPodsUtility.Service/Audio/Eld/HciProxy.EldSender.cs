@@ -109,7 +109,8 @@ internal sealed partial class HciProxy
                     if (!Live() || epoch != t.Generation || !a.Streaming || !a.WindowsStreaming || link.A2dpHeld) break;
                 }
                 long awake=Stopwatch.GetTimestamp();
-                ReadOnlySpan<byte> au = source.Pull();
+                int missed = clock.SkipLate((awake - deadline) * 1000 / Stopwatch.Frequency);
+                ReadOnlySpan<byte> au = source.Pull(missed);
                 trim += source.ClockTrim;
                 long ready=Stopwatch.GetTimestamp();
                 lock(_gate)
@@ -135,13 +136,8 @@ internal sealed partial class HciProxy
                     n=clock.Index;
                     deadline=start+clock.NextMs*Stopwatch.Frequency/1000;
                     deadline += (long)(trim * Stopwatch.Frequency / 1000);
-                    if(Stopwatch.GetTimestamp()-deadline>Stopwatch.Frequency/20)
-                    {
-                        Log.Info("eld",$"timing overrun at n={n}");
-                        long shift = Stopwatch.GetTimestamp() - deadline;
-                        start += shift;
-                        deadline += shift;
-                    }
+                    if (missed != 0 || n % 1000 == 0)
+                        Log.Info("eld", $"progress n={n} skipped={missed}/{clock.Skipped} queued={t.Pending.Count} pcm={source.AvailableFrames} frames={source.Frames} signal={source.Nonzero} underrun={source.Underruns} overrun={source.Overruns} report={t.Report}/{t.Delay}");
                 }
             }
         }
