@@ -673,6 +673,7 @@ public sealed partial class Dashboard : Window
     {
         int index = _rowIndex++;
         if (index >= Body.Children.Count) { Body.Children.Add(row); return; }
+        if (ReferenceEquals(Body.Children[index], row)) return;
         // Preserve the actual Thumb (including pointer capture) as settings
         // notifications rebuild the surrounding device model.
         if (Body.Children[index] is Border { Child: Grid prior } &&
@@ -739,10 +740,23 @@ public sealed partial class Dashboard : Window
         while (Body.Children.Count > _rowIndex) Body.Children.RemoveAt(Body.Children.Count - 1);
     }
 
+    private InfoBar? _restartWarning;
+
     private void SetupWarnings()
     {
+        if (Data.B("restartPending"))
+        {
+            _restartWarning ??= new InfoBar
+            {
+                Severity = InfoBarSeverity.Warning,
+                IsIconVisible = true,
+                IsClosable = false,
+                IsOpen = true
+            };
+            _restartWarning.Message = Local("device.restart", "Restart your PC to finish setting up Bluetooth.");
+            AppendRow(_restartWarning);
+        }
         if (Data.B("adapterUnsupported")) Setting(Local("device.adapter", "Bluetooth Adapter Unavailable"), ActionButton(Local("device.tryAgain", "Try Again"), () => Send(new { type = "retryBluetooth" })));
-        if (Data.B("restartPending")) AppendRow(Card(Label(Local("device.restart", "Restart your PC to finish setting up Bluetooth."))));
     }
 
     private void Welcome()
