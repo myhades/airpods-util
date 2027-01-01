@@ -1,0 +1,106 @@
+name: Windows installer
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (vX.Y.Z, vX.Y.Z-beta.N or vX.Y.Z-rc.N). Leave blank to build only.'
+        type: string
+      notice:
+        description: 'Markdown before grouped changes'
+        type: string
+      notes:
+        description: 'Complete Markdown override (replaces notice and changes)'
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ inputs.tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '' }}
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Validate release version
+        shell: pwsh
+        run: |
+          $v = ([xml](Get-Content Directory.Build.props -Raw)).Project.PropertyGroup.Version
+          if ($env:RELEASE_TAG) {
+            if ($env:RELEASE_TAG -cnotmatch ('^v' + [regex]::Escape($v) + '(?:-((?:beta|rc)\.[1-9][0-9]{0,5}))?$')) { throw 'Tag must match Directory.Build.props' }
+            "PRERELEASE=$($Matches[1])" >> $env:GITHUB_ENV
+            $ref = "refs/tags/$env:RELEASE_TAG"
+            if ((git tag --list $env:RELEASE_TAG) -and (git rev-list -1 $ref) -ne (git rev-parse HEAD)) { throw 'Tag points to another commit' }
+          }
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/checkout@v6
+        with:
+          repository: mstorsjo/fdk-aac
+          ref: 716f4394641d53f0d79c9ddac3fa93b03a49f278
+          path: .build/fdk
+          persist-credentials: false
+      - name: Prepare Windows toolchain
+        shell: pwsh
+        run: |
+          if (!(Test-Path 'C:\msys64\usr\bin\bash.exe')) { choco install msys2 -y --no-progress; if ($LASTEXITCODE) { throw 'MSYS2 installation failed' } }
+          if (!(Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress --version=6.4.3 --allow-downgrade }
+      - name: Build native libraries, WinUI, host, service and setup
+        shell: pwsh
+        run: |
+          $options = @{ FdkSource = "$PWD\.build\fdk" }
+          if ($env:PRERELEASE) { $options.Prerelease = $env:PRERELEASE }
+          ./installer/build.ps1 @options
+          $file = Get-Item dist/airpods-util-setup.exe
+          "$((Get-FileHash $file).Hash.ToLowerInvariant())  $($file.Name)" | Set-Content dist/sha256sums -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            dist/airpods-util-setup.exe
+            dist/sha256sums
+          if-no-files-found: error
+  release:
+    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v5
+        with:
+          name: windows-x64
+          path: dist
+      - name: Prepare release notes
+        env:
+          RELEASE_NOTICE: ${{ inputs.notice }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+        run: python3 tools/release/notes.py > "$RUNNER_TEMP/notes.md"
+      - name: Publish installer and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum --check sha256sums
+          flag=--latest
+          if [[ "$RELEASE_TAG" == *-* ]]; then flag=--prerelease; fi
+          gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --title "AirPods Utility ${RELEASE_TAG#v}" --notes-file "$RUNNER_TEMP/notes.md" "$flag" airpods-util-setup.exe sha256sums
+

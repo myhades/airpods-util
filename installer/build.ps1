@@ -2,6 +2,7 @@
 #requires -Version 7.0
 param(
     [string]$FdkSource = $env:APU_FDK_SOURCE,
+    [ValidatePattern('^(beta|rc)\.[1-9][0-9]{0,5}$')][string]$Prerelease,
     [switch]$SkipNative # never build the native DLLs (use .build\native\bin as is)
 )
 $ErrorActionPreference = 'Stop'
@@ -67,17 +68,18 @@ $translations = 'https://raw.githubusercontent.com/jrsoftware/issrc/ff8757ca14f0
 Get-Pinned "$translations/ChineseSimplified.isl" "$build/deps/ChineseSimplified.isl" 'E0B0B350E2245F3C5E65586DFE43D574F6E7F06F2261149ABA284954B3FC9A8D'
 Get-Pinned "$translations/ChineseTraditional.isl" "$build/deps/ChineseTraditional.isl" '368A84923B6AF835D89BA36E04D1E6A667B2B6AFD25F09F243703B337018F6AB'
 
+$packageVersion = if ($Prerelease) { "$Version-$Prerelease" } else { $Version }
 $publish = Join-Path $build 'publish'
 if (Test-Path $publish) {
     Remove-Item $publish -Recurse -Force
 }
-dotnet publish (Join-Path $root 'src\AirPodsUtility.Host\AirPodsUtility.Host.csproj') -c Release -o $publish -p:Version=$Version
+dotnet publish (Join-Path $root 'src\AirPodsUtility.Host\AirPodsUtility.Host.csproj') -c Release -o $publish -p:Version=$packageVersion
 if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish failed ($LASTEXITCODE)"
 }
-dotnet publish (Join-Path $root 'src\AirPodsUtility.UI\AirPodsUtility.UI.csproj') -c Release -p:Platform=x64 -o "$publish/native-ui" -p:Version=$Version
+dotnet publish (Join-Path $root 'src\AirPodsUtility.UI\AirPodsUtility.UI.csproj') -c Release -p:Platform=x64 -o "$publish/native-ui" -p:Version=$packageVersion
 if ($LASTEXITCODE -ne 0) { throw "dotnet publish (WinUI) failed ($LASTEXITCODE)" }
-dotnet publish (Join-Path $root 'src\AirPodsUtility.Service\AirPodsUtility.Service.csproj') -c Release -o $publish -p:Version=$Version
+dotnet publish (Join-Path $root 'src\AirPodsUtility.Service\AirPodsUtility.Service.csproj') -c Release -o $publish -p:Version=$packageVersion
 if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish (service) failed ($LASTEXITCODE)"
 }
@@ -94,7 +96,7 @@ $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) {
     throw 'Inno Setup 6 not found (winget install JRSoftware.InnoSetup)'
 }
-& $iscc /Qp "/DAppVersion=$Version" (Join-Path $PSScriptRoot 'AirPodsUtility.iss')
+& $iscc /Qp "/DAppVersion=$packageVersion" "/DFileVersion=$Version" (Join-Path $PSScriptRoot 'AirPodsUtility.iss')
 if ($LASTEXITCODE -ne 0) {
     throw "ISCC failed ($LASTEXITCODE)"
 }
