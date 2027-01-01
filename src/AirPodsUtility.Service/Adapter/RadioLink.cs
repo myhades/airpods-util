@@ -440,7 +440,7 @@ internal sealed class RadioLink : IDisposable
             }
             if (fragment.Length >= 8 && BinaryPrimitives.ReadUInt16LittleEndian(fragment.AsSpan(6)) == 0x0001)
             {
-                Log.Info("radio", $"own signaling packet written: {Convert.ToHexString(fragment)} ({got} bytes)");
+                Log.Debug("radio", $"Local signaling packet sent: {Convert.ToHexString(fragment)} ({got} bytes)");
             }
         }
         return true;
@@ -465,7 +465,7 @@ internal sealed class RadioLink : IDisposable
             if (u.Data[0] != 0x20 || status != 0)
             {
                 string data = u.In && result.Length > 0 ? " " + Convert.ToHexString(result.AsSpan(0, Math.Min(result.Length, 64))) : "";
-                Log.Info("usb", $"control {Convert.ToHexString(u.Data.AsSpan(0, 8))}: status {status}, {(u.In ? result.Length : got)} bytes{data}");
+                Log.Debug("usb", $"control {Convert.ToHexString(u.Data.AsSpan(0, 8))}: status {status}, {(u.In ? result.Length : got)} bytes{data}");
             }
         }
         else if (!_device.TryGetPipeInterface(pipe, out nint iface))
@@ -722,7 +722,7 @@ internal sealed class RadioLink : IDisposable
             if (!u.In && !_windowsSendsOut)
             {
                 _windowsSendsOut = true;
-                Log.Info("radio", $"call audio: Windows sends outgoing audio{(_silencePackets > 0 ? $" (after {_silencePackets} silence packets of ours)" : "")}");
+                Log.Info("radio", $"call audio: Windows sends outgoing audio{(_silencePackets > 0 ? $" (after {_silencePackets} local silence packets)" : "")}");
             }
             ip.Submit(u);
         }
@@ -808,7 +808,7 @@ internal sealed class RadioLink : IDisposable
             }
             if (_silencePackets == 0)
             {
-                Log.Info("radio", "call audio: Windows sends nothing out, sending silence until it does");
+                Log.Info("radio", "call audio: No Windows call audio received, sending silence");
             }
             _silencePackets += count;
             ip.Submit(new Urb { Pipe = outPipe, In = false, Internal = true, Data = [.. silence], Packets = count });

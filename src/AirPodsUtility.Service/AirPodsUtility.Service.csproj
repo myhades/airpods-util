@@ -10,6 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../Shared/DiagnosticLog.cs" Link="Shared/DiagnosticLog.cs" />
     <Compile Include="../Shared/Models.cs" Link="Models.cs" />
     <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
     <Content Include="$(NuGetPackageRoot)system.serviceprocess.servicecontroller\10.0.0\THIRD-PARTY-NOTICES.TXT" Link="licenses\dotnet-THIRD-PARTY-NOTICES.txt" CopyToOutputDirectory="PreserveNewest" />

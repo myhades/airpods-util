@@ -171,6 +171,7 @@ internal sealed partial class TrayApp : ApplicationContext
         {
             ShowMain();
         }
+        _service.SetLogLevel(_prefs.LogLevel);
         _service.Start();
         _updateTimer.Tick += (_, _) => CheckIfDue();
         _updateTimer.Start();
@@ -448,7 +449,7 @@ internal sealed partial class TrayApp : ApplicationContext
         if (summary != _connLogged)
         {
             _connLogged = summary;
-            Log.Info("ui", "conn: " + summary);
+            Log.Debug("ui", "conn: " + summary);
         }
     }
 

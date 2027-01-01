@@ -43,7 +43,6 @@ internal static class Program
         RegisteredWaitHandle activationWait = ThreadPool.RegisterWaitForSingleObject(
             activation, static (_, _) => OnActivationRequested(), null, Timeout.Infinite, executeOnlyOnce: false);
 
-        Log.Info("app", $"start AirPods Utility {Application.ProductVersion} on Windows {Environment.OSVersion.Version} args=[{string.Join(' ', args)}] pid={Environment.ProcessId}");
         AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
         AppDomain.CurrentDomain.ProcessExit += static (_, _) => Log.Flush();
         TaskScheduler.UnobservedTaskException += static (_, e) => Log.Error("app", "unobserved task exception", e.Exception);
@@ -61,10 +60,10 @@ internal static class Program
             MessageBox.Show("No locales found", "AirPods Utility", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
-        Log.Info("app", $"locales loaded: {string.Join(',', locales.Files.Keys)}");
 
         var settings = new SettingsStore();
         Log.SetLevel(settings.Ui.LogLevel);
+        Log.Info("app", $"Started version={Application.ProductVersion} Windows={Environment.OSVersion.Version} pid={Environment.ProcessId}");
         var transport = new AudioTransport(new WindowsAudio());
         using var media = new MediaSessions();
         var connections = new ConnectionManager(settings, media, transport.IsPriming);

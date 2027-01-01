@@ -18,6 +18,7 @@
 
 
   <ItemGroup>
+    <Compile Include="../Shared/DiagnosticLog.cs" Link="Shared/DiagnosticLog.cs" />
     <Compile Include="../Shared/Models.cs" Link="Shared/Models.cs" />
     <InternalsVisibleTo Include="NativeSmoke" />
     <Compile Include="..\Shared\TiPiTable.cs" Link="Shared\TiPiTable.cs" />

@@ -163,7 +163,7 @@ internal static unsafe partial class Native
             }
             offset += size;
         }
-        Log.Info("native", mixed ? $"performance cores: {ids.Count} CPU sets of efficiency class {best}" : "no efficiency cores");
+        Log.Debug("native", mixed ? $"performance cores: {ids.Count} CPU sets of efficiency class {best}" : "no efficiency cores");
         return mixed ? [.. ids] : null;
     }
 

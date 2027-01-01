@@ -20,6 +20,7 @@ internal sealed unsafe class EldOutput : IDisposable
     readonly nint _encoder;
     long _cursor;
     bool _primed;
+    int _emptyBlocks;
     public int Nonzero;
     public int Underruns, Overruns, Frames;
     public int AvailableFrames;
@@ -136,6 +137,9 @@ internal sealed unsafe class EldOutput : IDisposable
             // Keep PCM age bounded without changing RTP timestamps or the
             // sampling rate. Limit trim to 0.2% beyond normal block jitter.
             ClockTrim = available < 720 ? .02 : available > 1440 ? -.02 : 0;
+            if (Frames == 0 || _emptyBlocks >= 100)
+                Log.Info("eld", $"Post-mix PCM available after {_emptyBlocks} empty blocks");
+            _emptyBlocks = 0;
             _primed = true;
             float* input = (float*)(_page + 8);
             for (int i = 0; i < 960; ++i)
@@ -149,7 +153,9 @@ internal sealed unsafe class EldOutput : IDisposable
         }
         else
         {
-            if (_primed) { Underruns++; Log.Info("eld", $"PCM underrun at {Frames}"); }
+            if (_primed) { Underruns++; Log.Debug("eld", $"PCM underrun at block {Frames}"); }
+            if (++_emptyBlocks == 100)
+                Log.Warn("eld", $"No post-mix PCM for 1 s, blocks={Frames} signal={Nonzero} writer={end} reader={_cursor}");
             _primed = false;
             ClockTrim = 0;
             Array.Clear(_pcm);

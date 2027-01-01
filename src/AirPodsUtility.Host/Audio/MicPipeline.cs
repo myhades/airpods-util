@@ -1076,7 +1076,7 @@ public sealed class MicPipeline
         _handsFreeMic = HandsFreeMicInUse(session.Address);
         if (_handsFreeMic)
         {
-            Log.Info("mic", "Hands-Free mic in use by an app, no START");
+            Log.Debug("mic", "Hands-Free mic in use by an app, no START");
             UpdateStatusLocked("Hands-Free mic");
         }
     }
@@ -1109,7 +1109,7 @@ public sealed class MicPipeline
     private void HoldLocked(string reason)
     {
         _holdUntil = Environment.TickCount64 + HandsFreeHoldMs;
-        Log.Info("mic", $"no START for {HandsFreeHoldMs} ms ({reason})");
+        Log.Debug("mic", $"no START for {HandsFreeHoldMs} ms ({reason})");
         if (_startSent && _session is { } session)
         {
             _ = StopLocked(session, reason);

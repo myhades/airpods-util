@@ -101,7 +101,9 @@ internal sealed class VirtualMic
         {
             if (pipe is null)
             {
-                Log.Warn("vmic", $"open failed, Win32 error {error}");
+                if (_failures == 0 && !ServiceStatus.WaitsForRestart())
+                    Log.Warn("vmic", $"Pipe unavailable, Win32 error {error}");
+                else Log.Debug("vmic", $"Pipe unavailable, Win32 error {error}");
                 ScheduleReopenLocked();
                 SetStateLocked(CaptureState.Unavailable);
                 return;
@@ -202,7 +204,7 @@ internal sealed class VirtualMic
 
     private void ScheduleReopenLocked()
     {
-        Log.Info("vmic", $"reopen in {1000 << _failures} ms");
+        Log.Debug("vmic", $"reopen in {1000 << _failures} ms");
         _reopen.Change(1000 << _failures, Timeout.Infinite);
         _failures = Math.Min(_failures + 1, MaxBackoffShift);
     }

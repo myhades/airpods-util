@@ -37,8 +37,6 @@ internal sealed unsafe class VoiceDecoder : IDisposable
     // AAC-ELD: core rate; units each candidate config must decode before it is picked; packets logged per link.
     private const int AacEldRate = 24_000;
     private const int ProbeUnits = 4;
-    private const int LoggedPackets = 8;
-    private const int LoggedBytes = 64;
     private const int MaxUnitBytes = 512;
     // One 0x05 message (the AAP pipe's read buffer) plus a partial unit left from the previous one.
     private const int BufferBytes = 65536 + MaxUnitBytes;
@@ -71,7 +69,6 @@ internal sealed unsafe class VoiceDecoder : IDisposable
     // null once it ran.
     private bool? _framed;
     private List<byte[]>? _probe = [];
-    private int _loggedPackets;
     private byte[]? _silence;
     private bool _silenceChanged;
     private double _silenceRms = double.MaxValue;
@@ -168,11 +165,10 @@ internal sealed unsafe class VoiceDecoder : IDisposable
     {
         if (_kind == Kind.AacEld)
         {
-            LogPackets(data);
             if (_framed is null)
             {
                 _framed = UnitsCover(data[..(_link.PacketIn > 0 ? Math.Min(data.Length, _link.PacketIn) : data.Length)]);
-                Log.Info("voice", _framed.Value ? "AAC-ELD: packets carry [sequence][length] units, one access unit each" : "AAC-ELD: no unit headers, each packet is one access unit");
+                Log.Debug("voice", _framed.Value ? "AAC-ELD: packets carry [sequence][length] units, one access unit each" : "AAC-ELD: no unit headers, each packet is one access unit");
             }
         }
         _buffer.AsSpan(_start, _end - _start).CopyTo(_buffer);
@@ -416,7 +412,7 @@ internal sealed unsafe class VoiceDecoder : IDisposable
             }
             catch (Exception e) when (e is InvalidOperationException or DllNotFoundException or EntryPointNotFoundException)
             {
-                Log.Info("voice", $"AAC-ELD {name} ({Convert.ToHexString(config)}) not opened: {e.Message}");
+                Log.Debug("voice", $"AAC-ELD {name} ({Convert.ToHexString(config)}) not opened: {e.Message}");
                 continue;
             }
             int total = 0;
@@ -432,11 +428,11 @@ internal sealed unsafe class VoiceDecoder : IDisposable
             }
             if (failed < 0 && total > 0)
             {
-                Log.Info("voice", $"AAC-ELD {name} ({Convert.ToHexString(config)}) decodes the first {units.Count} units ({total} samples)");
+                Log.Debug("voice", $"AAC-ELD {name} ({Convert.ToHexString(config)}) decodes the first {units.Count} units ({total} samples)");
                 _ffmpeg = decoder;
                 return;
             }
-            Log.Info("voice", $"AAC-ELD {name} ({Convert.ToHexString(config)}) rejected: {(failed >= 0 ? $"unit {failed + 1} failed" : "no samples")}");
+            Log.Debug("voice", $"AAC-ELD {name} ({Convert.ToHexString(config)}) rejected: {(failed >= 0 ? $"unit {failed + 1} failed" : "no samples")}");
             decoder.Dispose();
         }
         Log.Warn("voice", $"AAC-ELD: no config decodes the first {units.Count} units, uplink not decoded");
@@ -506,18 +502,6 @@ internal sealed unsafe class VoiceDecoder : IDisposable
             offset += UnitHeader + packet[offset + 1];
         }
         return offset == packet.Length && offset > 0;
-    }
-
-    // The first packets of each AAC-ELD link, to show its framing.
-    private void LogPackets(ReadOnlySpan<byte> data)
-    {
-        int size = _link.PacketIn > 0 ? _link.PacketIn : data.Length;
-        for (int offset = 0; offset < data.Length && _loggedPackets < LoggedPackets; offset += size)
-        {
-            ReadOnlySpan<byte> packet = data.Slice(offset, Math.Min(size, data.Length - offset));
-            _loggedPackets++;
-            Log.Info("voice", $"AAC-ELD packet {_loggedPackets}: {packet.Length} bytes (message {data.Length}): {Convert.ToHexString(packet[..Math.Min(packet.Length, LoggedBytes)])}");
-        }
     }
 
     // [0][58] + 7.5 ms of encoded silence; null when the encoder fails.

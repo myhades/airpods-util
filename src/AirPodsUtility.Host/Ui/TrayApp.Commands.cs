@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Security;
-using System.Text;
 using System.Text.Json;
 using AirPodsUtility.Host.Audio;
 using AirPodsUtility.Host.Core;
@@ -23,8 +22,7 @@ internal sealed partial class TrayApp
         {
             return;
         }
-        if (m.Type == "readVolume") Log.Debug("ui", "main command readVolume");
-        else Log.Info("ui", "main command " + Describe(m));
+        Log.Debug("ui", $"Dashboard command: {m.Type}");
         ulong id = Mac.TryParse(m.Id, out ulong address) ? address : 0;
         if (m.Type == "deviceHome")
         {
@@ -201,6 +199,7 @@ internal sealed partial class TrayApp
             case "setLogLevel" when m.Value.ValueKind == JsonValueKind.String &&
                 m.Value.GetString() is "debug" or "info" or "warning" or "error" or "off":
                 Log.SetLevel(m.Value.GetString()!);
+                _service.SetLogLevel(m.Value.GetString()!);
                 SavePrefs(_prefs with { LogLevel = m.Value.GetString()! });
                 break;
             case "setExtraConnections" when m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
@@ -231,31 +230,6 @@ internal sealed partial class TrayApp
                     Exit();
                 }
                 break;
-        }
-    }
-
-    // Command type plus its set fields, for the log (none are secret).
-    private static string Describe(PageMessage m)
-    {
-        var text = new StringBuilder(m.Type);
-        AppendField(text, "id", m.Id);
-        AppendField(text, "mode", m.Mode);
-        AppendField(text, "name", m.Name);
-        AppendField(text, "side", m.Side);
-        AppendField(text, "theme", m.Theme);
-        AppendField(text, "code", m.Code);
-        if (m.Type != "rename" && m.Value.ValueKind != JsonValueKind.Undefined)
-        {
-            AppendField(text, "value", m.Value.GetRawText());
-        }
-        return text.ToString();
-    }
-
-    private static void AppendField(StringBuilder text, string name, string? value)
-    {
-        if (value is not null)
-        {
-            text.Append(' ').Append(name).Append('=').Append(value);
         }
     }
 

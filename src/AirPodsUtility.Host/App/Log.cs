@@ -1,194 +1,31 @@
-using System.Collections.Concurrent;
-using System.Globalization;
-using System.Text;
+using AirPodsUtility.Diagnostics;
 
 namespace AirPodsUtility.Host.Core;
 
-/// <summary>
-/// Configurable diagnostic log in %LOCALAPPDATA%\AirPodsUtility\logs, batched by a background thread and capped at 100 MB.
-/// Never throws: entries that cannot be written are dropped.
-/// </summary>
 internal static class Log
 {
-    private static volatile Level _minimum = Level.Info;
-    public static void SetLevel(string value) => _minimum = value switch
-    {
-        "debug" => Level.Debug, "warning" => Level.Warn, "error" => Level.Error,
-        "off" => Level.Off, _ => Level.Info
-    };
-
-    private enum Level : byte
-    {
-        Debug,
-        Info,
-        Warn,
-        Error,
-        Off,
-        Rx,
-        Tx,
-    }
-
-    private readonly record struct Entry(long UtcTicks, int Thread, Level Level, string Category, string Message);
-
-    private const long MaxBytes = 10L * 1024 * 1024;
-    private const int WriteIntervalMs = 500;
-
-    private static readonly ConcurrentQueue<Entry> Queue = new();
-    // Set after every enqueue; an entry added during a drain leaves it set, so the next round writes it.
-    private static readonly AutoResetEvent Pending = new(initialState: false);
-    private static readonly Lock WriteLock = new();
     internal static readonly string Folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AirPodsUtility", "logs");
-    private static readonly string FilePath = Path.Combine(Folder, "airpods-util.log");
+    private static readonly DiagnosticLog Sink = new(Path.Combine(Folder, "airpods-util.log"), 10L * 1024 * 1024, 500);
 
-    // Under WriteLock.
-    private static StreamWriter? _writer;
-
-    static Log()
+    public static void SetLevel(string value) => Sink.Minimum = Parse(value);
+    internal static Severity Parse(string value) => value switch
     {
-        var thread = new Thread(WriteLoop) { IsBackground = true, Name = "AirPodsUtility log", Priority = ThreadPriority.BelowNormal };
-        thread.Start();
-    }
-
-    public static void Debug(string category, string message) => Add(Level.Debug, category, message);
-
-    public static void Info(string category, string message) => Add(Level.Info, category, message);
-
-    public static void Warn(string category, string message) => Add(Level.Warn, category, message);
-
-    public static void Error(string category, string message, Exception? ex = null) =>
-        Add(Level.Error, category, ex is null ? message : message + " | " + ex);
+        "debug" => Severity.Debug, "warning" => Severity.Warning, "error" => Severity.Error,
+        "off" => Severity.Off, _ => Severity.Info
+    };
 
     public static void Packet(bool outbound, ReadOnlySpan<byte> packet)
     {
-        if (_minimum == Level.Debug)
-            Add(outbound ? Level.Tx : Level.Rx, "aap", Convert.ToHexString(packet));
+        if (Sink.Minimum != Severity.Debug) return;
+        // Never dump pairing data, microphone frames or personal metadata.
+        string opcode = packet.Length >= 6 ? Convert.ToHexString(packet.Slice(4, 2)) : "unknown";
+        Debug("aap", $"{(outbound ? "TX" : "RX")} opcode={opcode} bytes={packet.Length}");
     }
 
-    /// <summary>Writes all queued entries now; for exit and fatal exceptions.</summary>
-    public static void Flush()
-    {
-        lock (WriteLock)
-        {
-            Drain();
-        }
-    }
-
-    private static void Add(Level level, string category, string message)
-    {
-        if ((level is Level.Tx or Level.Rx ? Level.Debug : level) < _minimum) return;
-        Queue.Enqueue(new Entry(DateTime.UtcNow.Ticks, Environment.CurrentManagedThreadId, level, category, message));
-        Pending.Set();
-    }
-
-    private static void WriteLoop()
-    {
-        while (true)
-        {
-            Pending.WaitOne();
-            Thread.Sleep(WriteIntervalMs);
-            Flush();
-        }
-    }
-
-    // Under WriteLock.
-    private static void Drain()
-    {
-        if (Queue.IsEmpty)
-        {
-            return;
-        }
-        StreamWriter? writer = Open();
-        if (writer is null)
-        {
-            Queue.Clear();
-            return;
-        }
-        Span<char> time = stackalloc char[32];
-        try
-        {
-            while (Queue.TryDequeue(out Entry entry))
-            {
-                DateTime local = new DateTime(entry.UtcTicks, DateTimeKind.Utc).ToLocalTime();
-                local.TryFormat(time, out int length, "yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture);
-                writer.Write(time[..length]);
-                writer.Write(" [");
-                writer.Write(entry.Thread);
-                writer.Write("] ");
-                writer.Write(entry.Level switch
-                {
-                    Level.Debug => "DEBUG ",
-                    Level.Info => "INFO ",
-                    Level.Warn => "WARN ",
-                    Level.Error => "ERROR ",
-                    Level.Rx => "RX ",
-                    _ => "TX ",
-                });
-                writer.Write(entry.Category);
-                writer.Write(": ");
-                writer.Write(entry.Message);
-                writer.Write('\n');
-            }
-            writer.Flush();
-            if (writer.BaseStream.Length > MaxBytes)
-            {
-                Close();
-                CutOldest();
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ObjectDisposedException)
-        {
-            // Disk full or file gone: drop this batch, reopen next time.
-            Close();
-        }
-    }
-
-    // Under WriteLock. Null when the file cannot be opened now (retried on the next drain).
-    private static StreamWriter? Open()
-    {
-        if (_writer is not null)
-        {
-            return _writer;
-        }
-        try
-        {
-            Directory.CreateDirectory(Folder);
-            var stream = new FileStream(FilePath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
-            _writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), bufferSize: 16 * 1024);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            // Locked or not writable: this batch is dropped.
-        }
-        return _writer;
-    }
-
-    // Under WriteLock, file closed: keeps the newest half of MaxBytes, starting at a line, so the cut runs rarely.
-    private static void CutOldest()
-    {
-        string temp = FilePath + ".tmp";
-        using (var source = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-        {
-            source.Position = Math.Max(0, source.Length - (MaxBytes / 2));
-            int b;
-            while ((b = source.ReadByte()) >= 0 && b != '\n')
-            {
-            }
-            using var target = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None);
-            source.CopyTo(target);
-        }
-        File.Move(temp, FilePath, overwrite: true);
-    }
-
-    private static void Close()
-    {
-        try
-        {
-            _writer?.Dispose();
-        }
-        catch (Exception e) when (e is IOException or ObjectDisposedException)
-        {
-            // Already broken; nothing to keep.
-        }
-        _writer = null;
-    }
+    public static void Debug(string category, string message) => Sink.Write(Severity.Debug, category, message);
+    public static void Info(string category, string message) => Sink.Write(Severity.Info, category, message);
+    public static void Warn(string category, string message) => Sink.Write(Severity.Warning, category, message);
+    public static void Error(string category, string message, Exception? ex = null) =>
+        Sink.Write(Severity.Error, category, ex == null ? message : $"{message} | {ex}");
+    public static void Flush() => Sink.Flush();
 }

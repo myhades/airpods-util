@@ -94,7 +94,7 @@ public sealed class NearbyService : IDisposable
     internal void SessionActivity(byte score)
     {
         bool active = score >= 6;
-        Log.Info("nearby", $"Host activity score={score}");
+        Log.Debug("nearby", $"Host activity score={score}");
         if (_connections.Session is { State.Status: SessionStatus.Ready } session)
             session.Routing.PublishPresence();
         lock (_lock)
@@ -107,7 +107,7 @@ public sealed class NearbyService : IDisposable
             _sessionActive = available;
             foreach (var pair in _pairs.Values)
                 pair.Cycle.Activity(resumed && pair.Present && !pair.LinkUp);
-            Log.Info("nearby", $"session active={active}, resumed={resumed}");
+            Log.Debug("nearby", $"session active={active}, resumed={resumed}");
         }
     }
 

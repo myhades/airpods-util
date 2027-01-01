@@ -358,6 +358,9 @@ internal sealed class StatusPipeServer(Engine engine)
                 }
                 switch (buffer[0])
                 {
+                    case Protocol.SetLogLevel when n == 2:
+                        Log.SetLevel(buffer[1]);
+                        break;
                     case Protocol.Retry:
                         engine.Retry();
                         break;

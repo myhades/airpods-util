@@ -206,7 +206,7 @@ internal sealed partial class HciProxy
         // belong to an entirely different device and occupy the controller.
         if (opcode is 0x0405 or 0x0408 or 0x0409 or 0x0419 or 0x0C1A or 0x0C18 || FirstOfKind($"command 0x{opcode:X4}"))
         {
-            Log.Info("hci", $"command 0x{opcode:X4} {(CarriesKey(opcode) ? "(parameters not logged: they carry a key)" : Convert.ToHexString(command[3..Math.Min(command.Length, 35)]))}");
+            Log.Debug("hci", $"command 0x{opcode:X4} {(CarriesKey(opcode) ? "(parameters not logged: they carry a key)" : Convert.ToHexString(command[3..Math.Min(command.Length, 35)]))}");
         }
         if (command.Length >= 9 && opcode is 0x0409 or 0x0405 or 0x040A)
         {
@@ -454,7 +454,7 @@ internal sealed partial class HciProxy
                     }
                     if (cid == 0x0001 && !link.InboundOurs && link.Ids.Count > 0 && head.Length >= 10)
                     {
-                        Log.Info("aap", $"{link.Address:X12}: signaling 0x{head[8]:X2} id 0x{head[9]:X2} for Windows while ours wait ({link.Ids.Count})");
+                        Log.Debug("aap", $"{link.Address:X12}: signaling 0x{head[8]:X2} id 0x{head[9]:X2} for Windows, pending local requests={link.Ids.Count}");
                     }
                 }
             }
@@ -638,7 +638,7 @@ internal sealed partial class HciProxy
                 {
                     waitStart = -1;
                     stalledAt = Environment.TickCount64;
-                    Log.Warn("hci", $"ACL OUT (Windows') waiting for controller buffers over {StalledBuffersMs} ms: {_outstanding} of {_aclBuffers} outstanding ({OwnersText()})");
+                    Log.Warn("hci", $"Windows ACL output waiting for controller buffers over {StalledBuffersMs} ms: {_outstanding} of {_aclBuffers} outstanding ({OwnersText()})");
                 }
                 Monitor.Wait(_gate, 100);
             }
@@ -853,7 +853,7 @@ internal sealed partial class HciProxy
                 && link.Routing is { } route)
             {
                 SendL2capLocked(link, ch.RemoteCid, link.Routes.Identity(_localAddress, route, Environment.TickCount64, initial: false));
-                Log.Info("route", $"Host activity score={packet[11]} relayed");
+                Log.Debug("route", $"Host activity score={packet[11]} relayed");
             }
             if (link.Did?.KeepHandsFreeControl == true && !link.SubscriptionRetried &&
                 !ch.HasReport && !ch.SubscriptionChecked && packet.StartsWith("\x04\0\x04\0\x0F\0"u8))
@@ -1086,7 +1086,7 @@ internal sealed partial class HciProxy
                 {
                     int handle = BinaryPrimitives.ReadUInt16LittleEndian(e.AsSpan(3)) & 0x0FFF;
                     ulong address = ReadAddress(e.AsSpan(5));
-                    var link = new Link(handle, address, le: false) { IncomingSetup = _acceptedIncoming.Remove(address), Did = DeviceIdentity.Open(address, message => Log.Info("did", $"{address:X12}: {message}")) };
+                    var link = new Link(handle, address, le: false) { IncomingSetup = _acceptedIncoming.Remove(address), Did = DeviceIdentity.Open(address, message => Log.Debug("did", $"{address:X12}: {message}")) };
                     _links[handle] = link;
                     Log.Info("hci", $"ACL link 0x{handle:X3} to {address:X12}");
                     PrepareDeclineLocked(link);
@@ -1352,7 +1352,7 @@ internal sealed partial class HciProxy
     private void ReleaseIncompleteLocked(Link link)
     {
         if (!link.AudioChannels.ReleaseStartup()) return;
-        Log.Info("a2dp", $"{link.Address:X12}: Windows setup incomplete, releasing control profiles");
+        Log.Warn("a2dp", $"{link.Address:X12}: Windows setup incomplete, releasing control profiles");
         AdvanceProfilesLocked(link);
     }
 
@@ -1883,7 +1883,7 @@ internal sealed partial class HciProxy
         // Frame kind and size only, never the content.
         if (decline.Gateway is null || dlci != decline.Dlci || control != Rfcomm.Uih)
         {
-            Log.Info("hfp", $"{link.Address:X12}: RFCOMM in: DLC {dlci}, control 0x{control:X2}, {info.Length} bytes, step {decline.Step}");
+            Log.Debug("hfp", $"{link.Address:X12}: RFCOMM in: DLC {dlci}, control 0x{control:X2}, {info.Length} bytes, step {decline.Step}");
         }
         if (dlci == decline.Dlci)
         {
@@ -2047,7 +2047,7 @@ internal sealed partial class HciProxy
             ushort opcode = BinaryPrimitives.ReadUInt16LittleEndian(e.AsSpan(3));
             if (e[5] != 0 || FirstOfKind($"command complete 0x{opcode:X4}"))
             {
-                Log.Info("hci", $"command complete 0x{opcode:X4} status {e[5]} {(AnswerCarriesSecret(opcode) ? "(return parameters not logged)" : Convert.ToHexString(e.AsSpan(6, Math.Min(e.Length - 6, 32))))}");
+                Log.Debug("hci", $"command complete 0x{opcode:X4} status {e[5]} {(AnswerCarriesSecret(opcode) ? "(return parameters not logged)" : Convert.ToHexString(e.AsSpan(6, Math.Min(e.Length - 6, 32))))}");
             }
         }
         else if (e[0] == 0x0F && e.Length >= 6)
@@ -2055,7 +2055,7 @@ internal sealed partial class HciProxy
             ushort opcode = BinaryPrimitives.ReadUInt16LittleEndian(e.AsSpan(4));
             if (e[2] != 0 || FirstOfKind($"command status 0x{opcode:X4}"))
             {
-                Log.Info("hci", $"command status 0x{opcode:X4} status {e[2]}");
+                Log.Debug("hci", $"command status 0x{opcode:X4} status {e[2]}");
             }
         }
         else
@@ -2063,7 +2063,7 @@ internal sealed partial class HciProxy
             string code = $"event 0x{e[0]:X2}{(e[0] == 0x3E && e.Length >= 3 ? $"/{e[2]:X2}" : "")}";
             if (e[0] is 0x03 or 0x04 or 0x05 or 0x08 or 0x10 or 0x12 or 0x1C or 0x2C or 0x30 || FirstOfKind(code))
             {
-                Log.Info("hci", $"{code} {(secret ? "(parameters not logged: they carry a key)" : Convert.ToHexString(e.AsSpan(2, Math.Min(e.Length - 2, 32))))}");
+                Log.Debug("hci", $"{code} {(secret ? "(parameters not logged: they carry a key)" : Convert.ToHexString(e.AsSpan(2, Math.Min(e.Length - 2, 32))))}");
             }
         }
     }
@@ -2081,7 +2081,7 @@ internal sealed partial class HciProxy
                 {
                     if (Repeats[key] > 0)
                     {
-                        Log.Info("hci", $"{key} x{Repeats[key]} in the last {elapsed / 1000} s");
+                        Log.Debug("hci", $"{key} x{Repeats[key]} in the last {elapsed / 1000} s");
                         Repeats[key] = 0;
                     }
                 }
@@ -2281,7 +2281,7 @@ internal sealed class AapChannel
         ushort bit = (ushort)(1 << index);
         if ((seen & bit) != 0) return;
         seen |= bit;
-        Log.Info("setup", $"{Link.Address:X12}: {(sending ? "out" : "in")} 0x{opcode:X2} bytes={packet.Length}");
+        Log.Debug("setup", $"{Link.Address:X12}: {(sending ? "out" : "in")} 0x{opcode:X2} bytes={packet.Length}");
     }
     public bool HasReport { get; set; }
     public bool? KnownAirPods { get; set; }

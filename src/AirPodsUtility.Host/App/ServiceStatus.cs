@@ -129,7 +129,7 @@ internal sealed class ServiceStatus : IDisposable
                 Log.Warn("service", $"{what}: service pipe not open");
                 return;
             }
-            Log.Info("service", what);
+            Log.Debug("service", what);
             try
             {
                 pipe.Write(message);
@@ -139,6 +139,17 @@ internal sealed class ServiceStatus : IDisposable
                 // The read loop detects the broken pipe and reconnects.
                 Log.Warn("service", $"{what}: write failed: 0x{e.HResult:X8} {e.Message}");
             }
+        }
+    }
+
+    private byte _logLevel = (byte)Diagnostics.Severity.Info;
+
+    public void SetLogLevel(string level)
+    {
+        lock (_lock)
+        {
+            _logLevel = (byte)Log.Parse(level);
+            if (_pipe != null) Send([ServicePipes.SetLogLevel, _logLevel], "Set service log level");
         }
     }
 
@@ -175,13 +186,16 @@ internal sealed class ServiceStatus : IDisposable
             }
             if (pipe is null)
             {
-                Log.Warn("service", $"pipe open failed, Win32 error {error}");
+                if (_failures == 0 && !ServiceStatus.WaitsForRestart())
+                    Log.Warn("service", $"Pipe unavailable, Win32 error {error}");
+                else Log.Debug("service", $"Pipe unavailable, Win32 error {error}");
                 ScheduleLocked();
                 SetStateLocked(GuardTripped() ? ServiceState.Native : ServiceState.NotRunning, $"pipe not open, Win32 error {error}");
                 return;
             }
             Log.Info("service", "pipe opened");
             _pipe = pipe;
+            Send([ServicePipes.SetLogLevel, _logLevel], "Set service log level");
             foreach ((ulong address, bool on) in _hdVoice)
             {
                 SendHdVoice(address, on);
@@ -252,7 +266,7 @@ internal sealed class ServiceStatus : IDisposable
 
     private void ScheduleLocked()
     {
-        Log.Info("service", $"reconnect in {1000 << _failures} ms");
+        Log.Debug("service", $"reconnect in {1000 << _failures} ms");
         _reconnect.Change(1000 << _failures, Timeout.Infinite);
         _failures = Math.Min(_failures + 1, MaxBackoffShift);
     }

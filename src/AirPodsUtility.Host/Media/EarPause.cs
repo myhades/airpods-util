@@ -158,7 +158,7 @@ public sealed partial class EarPause
         }
         if (!_pending)
         {
-            Log.Info("earpause", $"{what}: no resume (nothing paused by AirPodsUtility)");
+            Log.Debug("earpause", $"{what}: Resume skipped, no paused sessions");
             return;
         }
         _pending = false;
@@ -187,7 +187,7 @@ public sealed partial class EarPause
         }
         if (!_pending)
         {
-            Log.Info("earpause", $"{what}: no bud in ear, nothing to resume");
+            Log.Debug("earpause", $"{what}: Resume skipped, neither earbud worn");
             return;
         }
         lock (_lock)

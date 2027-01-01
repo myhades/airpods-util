@@ -52,8 +52,11 @@ internal sealed class EndpointEffects(RegistryKey root)
         root.DeleteSubKey(Config, false);
     }
 
+    internal string? BoundEndpoint { get; private set; }
+
     public string? Bind()
     {
+        BoundEndpoint = null;
         using var endpoints = root.OpenSubKey(Render);
         if (endpoints == null) return null;
         using var config = root.CreateSubKey(Config);
@@ -87,7 +90,11 @@ internal sealed class EndpointEffects(RegistryKey root)
             if (previous == target.Endpoint) Detach(config);
             return null;
         }
-        if (previous == target.Endpoint && pair == target.Pair && Ours(key) && Standard(key)) return pair;
+        if (previous == target.Endpoint && pair == target.Pair && Ours(key) && Standard(key))
+        {
+            BoundEndpoint = target.Endpoint;
+            return pair;
+        }
         bool addModes = key.GetValue(Modes) == null;
         bool addEffect = !Ours(key);
         try
@@ -97,6 +104,7 @@ internal sealed class EndpointEffects(RegistryKey root)
             if (addModes) key.SetValue(Modes, new[] { Default }, RegistryValueKind.MultiString);
             if (addEffect) key.SetValue(Effect, Id);
             config.SetValue("Pair", target.Pair);
+            BoundEndpoint = target.Endpoint;
             return target.Pair;
         }
         catch

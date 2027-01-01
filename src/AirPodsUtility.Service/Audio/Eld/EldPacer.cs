@@ -25,7 +25,7 @@ internal sealed class EldPacer : IDisposable
     {
         uint index=0;
         _thread=AvSetMmThreadCharacteristicsW("Audio",ref index);
-        Log.Info("eld",$"precise timer={!_timer.IsInvalid}, MMCSS={_thread!=0}");
+        Log.Debug("eld",$"precise timer={!_timer.IsInvalid}, MMCSS={_thread!=0}");
     }
     public void Wait(long deadline)
     {

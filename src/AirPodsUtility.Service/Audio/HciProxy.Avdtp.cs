@@ -256,7 +256,7 @@ internal sealed partial class HciProxy
         a.OwnLabel = -1;
         bool accepted = (l2data[0] & 0x03) == 0x02;
         byte signal = (byte)(l2data[1] & 0x3F);
-        Log.Info("a2dp", $"{link.Address:X12}: our AVDTP {(signal == AvdtpSuspend ? "SUSPEND" : "START")} {(accepted ? "accepted" : $"rejected, error 0x{(l2data.Length > 2 ? l2data[2] : 0):X2}")}");
+        Log.Info("a2dp", $"{link.Address:X12}: local AVDTP {(signal == AvdtpSuspend ? "SUSPEND" : "START")} {(accepted ? "accepted" : $"rejected, error 0x{(l2data.Length > 2 ? l2data[2] : 0):X2}")}");
         if (signal == AvdtpSuspend)
         {
             a.SinkChanged(!accepted);
@@ -320,7 +320,7 @@ internal sealed partial class HciProxy
         a.OwnSignal = signal;
         a.OwnLabel = (a.LastWindowsLabel + 8) & 0x0F;
         int sent = ++a.OwnSent;
-        Log.Info("a2dp", $"{link.Address:X12}: our AVDTP {(signal == AvdtpSuspend ? "SUSPEND" : "START")} for SEID {a.Seid}");
+        Log.Info("a2dp", $"{link.Address:X12}: local AVDTP {(signal == AvdtpSuspend ? "SUSPEND" : "START")} for SEID {a.Seid}");
         SendL2capLocked(link, a.SignalRemote, [(byte)(a.OwnLabel << 4), signal, (byte)(a.Seid << 2)],
             link.Aap?.RemoteCid ?? 0, routing);
         _ = OwnAvdtpTimeoutAsync(link, a, signal, sent);
@@ -338,7 +338,7 @@ internal sealed partial class HciProxy
             {
                 return;
             }
-            Log.Warn("a2dp", $"{link.Address:X12}: no answer to our AVDTP {(signal == AvdtpSuspend ? "SUSPEND" : "START")}");
+            Log.Warn("a2dp", $"{link.Address:X12}: no answer to local AVDTP {(signal == AvdtpSuspend ? "SUSPEND" : "START")}");
             a.OwnLabel = -1;
             link.Start.SwitchAfterSuspend = null;
             if (link.Start.Starting)
@@ -381,7 +381,7 @@ internal sealed partial class HciProxy
     // Answers Windows' START or SUSPEND as accepted while the stream is held.
     private void AnswerWindowsLocked(Link link, AvdtpState a, byte label, byte signal)
     {
-        Log.Info("a2dp", $"{link.Address:X12}: Windows' AVDTP {(signal == AvdtpStart ? "START" : "SUSPEND")} answered locally");
+        Log.Info("a2dp", $"{link.Address:X12}: Windows AVDTP {(signal == AvdtpStart ? "START" : "SUSPEND")} answered locally");
         var frame = new byte[4 + 4 + 2];
         BinaryPrimitives.WriteUInt16LittleEndian(frame, (ushort)(link.Handle | (0b10 << 12)));
         BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(2), 4 + 2);

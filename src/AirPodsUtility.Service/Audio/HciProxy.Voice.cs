@@ -300,7 +300,7 @@ internal sealed partial class HciProxy
     private static void AddWindowsRfcommLocked(Link link, ushort cid)
     {
         link.WindowsRfcomm.Add(cid);
-        Log.Info("hfp", $"{link.Address:X12}: Windows' RFCOMM channel 0x{cid:X4} open");
+        Log.Info("hfp", $"{link.Address:X12}: Windows RFCOMM channel 0x{cid:X4} open");
     }
 
     private void RemoveWindowsRfcommLocked(Link link, ushort cid)
@@ -309,7 +309,7 @@ internal sealed partial class HciProxy
         {
             return;
         }
-        Log.Info("hfp", $"{link.Address:X12}: Windows' RFCOMM channel 0x{cid:X4} closing");
+        Log.Info("hfp", $"{link.Address:X12}: Windows RFCOMM channel 0x{cid:X4} closing");
         if (link.WindowsRfcomm.Count == 0 && WantsGateway(link))
         {
             HoldGatewayLocked(link, GatewayRecheckDelay);
@@ -352,7 +352,7 @@ internal sealed partial class HciProxy
         if (link.WindowsRfcomm.Count > 0)
         {
             // Rechecked once Windows' channel closed (RemoveWindowsRfcommLocked).
-            Log.Info("hfp", $"{address:X12}: waiting for Windows' Hands-Free to close");
+            Log.Info("hfp", $"{address:X12}: waiting for Windows Hands-Free to close");
             return;
         }
         // The recheck scheduled for the end of the pause may fire a timer tick early.
@@ -697,7 +697,7 @@ internal sealed partial class HciProxy
         {
             if (e[2] != 0)
             {
-                Log.Info("hfp", $"{owner.Address:X12}: codec {voice.Current.Codec}: setup failed, status 0x{e[2]:X2}");
+                Log.Warn("hfp", $"{owner.Address:X12}: codec {voice.Current.Codec}: setup failed, status 0x{e[2]:X2}");
                 NextAttemptLocked(owner, voice, sameCodec: true);
                 return null;
             }

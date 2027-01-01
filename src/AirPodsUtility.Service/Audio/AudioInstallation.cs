@@ -22,12 +22,20 @@ internal static class AudioInstallation
             using var registration = Registry.LocalMachine.OpenSubKey(EndpointEffects.Com);
             var folder = Path.Combine(AppContext.BaseDirectory, "audio");
             if (registration?.GetValue("") is not string image || !File.Exists(image) ||
-                !string.Equals(Path.GetDirectoryName(image), folder, StringComparison.OrdinalIgnoreCase)) return;
+                !string.Equals(Path.GetDirectoryName(image), folder, StringComparison.OrdinalIgnoreCase))
+            {
+                Log.Warn("audio", "Endpoint effect registration missing or points outside the installation");
+                return;
+            }
 
             // Only the data file is writable. Never grant write access to
             // the audio engine's COM server or its parent directory.
             var page = new FileInfo(Path.Combine(folder, "pose.bin"));
-            if (page.Length != 96 || (page.Attributes & FileAttributes.ReparsePoint) != 0) return;
+            if (page.Length != 96 || (page.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                Log.Warn("audio", "Invalid spatial audio state file");
+                return;
+            }
             var acl = page.GetAccessControl();
             foreach (string sid in new[] { "S-1-5-32-545", "S-1-5-19", "S-1-5-20", "S-1-5-80-0" })
                 acl.SetAccessRule(new FileSystemAccessRule(new SecurityIdentifier(sid),
@@ -43,15 +51,18 @@ internal static class AudioInstallation
     }
 
     static string? _last;
+    static string? _endpoint;
 
     static void Update(EndpointEffects effects)
     {
         string? current = null;
         try { current = effects.Bind(); }
         catch (Exception ex) { Log.Warn("audio", $"Endpoint binding skipped: {ex.Message}"); }
-        if (current == _last) return;
+        string? endpoint = effects.BoundEndpoint;
+        if (current == _last && _endpoint == endpoint) return;
         EldOutput.Initialize(current);
-        Log.Info("audio", current == null ? "Effect detached" : "Stereo endpoint bound");
+        Log.Info("audio", $"Effect binding: {_endpoint ?? "none"} -> {endpoint ?? "none"}");
+        _endpoint = endpoint;
         _last = current;
     }
 

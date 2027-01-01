@@ -869,7 +869,7 @@ internal static unsafe partial class RadioDriver
             }
             catch (Exception e)
             {
-                Log.Error("radio", "letting the adapter go failed", e);
+                Log.Error("radio", "Failed to release the Bluetooth adapter", e);
             }
         }
         return 0;

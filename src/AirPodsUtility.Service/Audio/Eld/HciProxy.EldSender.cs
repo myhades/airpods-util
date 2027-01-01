@@ -25,7 +25,7 @@ internal sealed partial class HciProxy
                 _endpoints[label] = d.Length==3 && d[1]==12 ? d[2] : (byte)0;
                 if(d[1] is 8 or 9 or 10) { Generation++; Finished=false; }
             }
-            if (d[1] is 7 or 8 or 9) Log.Info("eld",$"signal out={outgoing} {Convert.ToHexString(d)}");
+            if (d[1] is 7 or 8 or 9) Log.Debug("eld",$"signal out={outgoing} {Convert.ToHexString(d)}");
             if (!outgoing && (d[0]&3)==2 && d[1]==12 && _endpoints[label]!=0 &&
                 d[2..].SequenceEqual(Convert.FromHexString("0100071000FF4C00000001800080008C0083E8000800")))
             {
@@ -124,7 +124,7 @@ internal sealed partial class HciProxy
                     }
                     if (target == 150 && link.Aap is { IsOpen: true }) SetBuffer((byte)t.Mode);
                     if(clock.Feedback(t.Report,t.Delay))
-                        Log.Info("eld",$"n={n} fresh report={t.Delay} adjustment={clock.RemainingMs}");
+                        Log.Debug("eld",$"n={n} fresh report={t.Delay} adjustment={clock.RemainingMs}");
                     var packet=rtp.AsSpan(0,au.Length+16);
                     clock.Packet(packet,t.Sequence++,au);
                     long queue=Stopwatch.GetTimestamp();
@@ -136,19 +136,21 @@ internal sealed partial class HciProxy
                     n=clock.Index;
                     deadline=start+clock.NextMs*Stopwatch.Frequency/1000;
                     deadline += (long)(trim * Stopwatch.Frequency / 1000);
+                    if (missed > 0 && clock.Skipped == missed)
+                        Log.Warn("eld", $"First missed send deadline: skipped={missed} queued={t.Pending.Count} pcm={source.AvailableFrames}");
                     if (missed != 0 || n % 1000 == 0)
-                        Log.Info("eld", $"progress n={n} skipped={missed}/{clock.Skipped} queued={t.Pending.Count} pcm={source.AvailableFrames} frames={source.Frames} signal={source.Nonzero} underrun={source.Underruns} overrun={source.Overruns} report={t.Report}/{t.Delay}");
+                        Log.Debug("eld", $"progress n={n} skipped={missed}/{clock.Skipped} queued={t.Pending.Count} pcm={source.AvailableFrames} frames={source.Frames} signal={source.Nonzero} underrun={source.Underruns} overrun={source.Overruns} report={t.Report}/{t.Delay}");
                 }
             }
         }
-        catch(Exception ex){lock(_gate) if(epoch==t.Generation)t.Finished=true; Log.Info("eld",ex.Message); }
+        catch(Exception ex){lock(_gate) if(epoch==t.Generation)t.Finished=true; Log.Error("eld", "Audio sender stopped unexpectedly", ex); }
         finally
         {
             if(hires)timeEndPeriod(1);
             lock(_gate){
                 if(Live() && target!=150)SetBuffer(150);
                 t.Running=false;
-                Log.Info("eld",$"stream stopped n={n}");
+                Log.Info("eld",$"Stream stopped: slots={n} skipped={clock.Skipped}");
             }
         }
     }

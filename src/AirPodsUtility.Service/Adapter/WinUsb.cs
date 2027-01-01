@@ -115,7 +115,7 @@ internal sealed unsafe partial class WinUsbDevice : IDisposable
                 }
             }
             dev.ConfigDescriptor = config;
-            Log.Info("usb", $"opened {path}: device descriptor {Convert.ToHexString(dev.DeviceDescriptor)}, configuration {Convert.ToHexString(config)}, {dev._interfaces.Count} interfaces");
+            Log.Debug("usb", $"Opened {path}, interfaces={dev._interfaces.Count}");
             // Never suspend the adapter on idle: Bluetooth links stay up while USB is quiet (Linux btusb refuses
             // autosuspend with connections), and some controllers lose their firmware when suspended.
             byte off = 0;

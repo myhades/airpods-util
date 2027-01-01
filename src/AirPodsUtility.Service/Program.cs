@@ -78,7 +78,7 @@ internal sealed class AirPodsUtilityService : ServiceBase
     protected override void OnStart(string[] args)
     {
         Timing.BeginPeriod();
-        Log.Info("service", $"start, version {typeof(AirPodsUtilityService).Assembly.GetName().Version}");
+        Log.Info("service", $"Started version={typeof(AirPodsUtilityService).Assembly.GetName().Version} pid={Environment.ProcessId}");
         AudioInstallation.Start();
         _engine = new Engine();
         _engine.Start();

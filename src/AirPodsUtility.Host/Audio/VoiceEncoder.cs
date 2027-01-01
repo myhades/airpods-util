@@ -128,7 +128,7 @@ internal sealed class VoiceEncoder : IDisposable
         };
         if (kind is not { } k)
         {
-            Log.Info("voice", $"codec {link.Codec}: no encoder, the downlink stays silent");
+            Log.Warn("voice", $"codec {link.Codec}: Encoder unavailable, downlink muted");
             return null;
         }
         var encoder = new VoiceEncoder(link, session, k);
