@@ -464,6 +464,8 @@ internal sealed class Engine
     }
 
 
+    internal void ConnectIntent(ulong address, object owner, bool active) => _hci.ConnectIntent(address, owner, active);
+
     internal bool TakeIncomingSetup(ulong address) => _hci.TakeIncomingSetup(address);
 
     internal Task<bool> RepairRenderAsync(ulong address, long timestamp, CancellationToken stop) =>

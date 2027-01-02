@@ -67,6 +67,7 @@ internal static class Protocol
     public const byte MicPcm = 0x11;
     public const byte MicCapture = 0x12;
     public const byte Status = 0x20;
+    public const byte ConnectIntent = 0x2E;
     public const byte SetLogLevel = 0x2D;
     public const byte Retry = 0x21;
     public const byte SetHdVoice = 0x27;

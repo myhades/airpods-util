@@ -37,6 +37,7 @@ internal static partial class ServicePipes
     public const byte MicPcm = 0x11;
     public const byte MicCapture = 0x12;
     public const byte ServiceStateMessage = 0x20;
+    public const byte ConnectIntent = 0x2E;
     public const byte SetLogLevel = 0x2D;
     public const byte ServiceRetryMessage = 0x21;
     public const byte SetHdVoiceMessage = 0x27;

@@ -1,11 +1,27 @@
 namespace AirPodsUtility.Host.Nearby;
 
-// A new case cycle, actual wear, local user return or the only other
-// source leaving can qualify. Never initiate on a startup snapshot.
+// A preparation acquires a connection slot only. The scores do not identify
+// the last source or confer permission to route audio.
 internal sealed class CaseCycle
 {
-    private bool _closed, _awaitWear, _resumed, _idleWorn;
-    private bool _manualDisconnect, _localLink, _otherOnly;
+    private bool _closed, _awaitWear, _resumed, _otherOnly;
+    private bool _manualDisconnect, _localLink;
+    private bool? _eligible;
+    internal object? Opportunity { get; private set; }
+
+    // macOS keeps the idle buddy context for 20 s. Never schedule a retry.
+    private bool? _oldLeft;
+    private long _until;
+    internal bool Restoring { get; private set; }
+
+    internal void IdleDeparture(bool left, long now)
+    {
+        if (_manualDisconnect) return;
+        _oldLeft = left;
+        _until = now + 20000;
+    }
+
+    internal bool RestoringAt(long now) => Restoring && now < _until;
 
     internal void Linked()
     {
@@ -15,9 +31,11 @@ internal sealed class CaseCycle
 
     internal void LostSight()
     {
-        // Preserve a physical closure across silence, but never compare
-        // source counts or in-ear samples across a visibility gap.
-        _otherOnly = _idleWorn = _resumed = _awaitWear = false;
+        // Keep a physical closure and opt-outs across a visibility gap.
+        _otherOnly = _resumed = _awaitWear = false;
+        _eligible = null;
+        _oldLeft = null;
+        Restoring = false;
         Opportunity = null;
     }
 
@@ -27,36 +45,75 @@ internal sealed class CaseCycle
         _manualDisconnect = true;
     }
 
-    internal object? Opportunity { get; private set; }
-
     internal void Activity(bool resumed)
     {
-        _resumed = resumed && _idleWorn && Opportunity == null;
+        _resumed = resumed;
         if (!resumed) Opportunity = null;
     }
 
-    internal object? Observe(bool open, bool bothInCase, bool linked, byte? stream,
-        bool worn = false, bool active = true, byte? scores = null)
+    // Pro 3: upper bits count sources, low bits distinguish idle and A2DP.
+    // Unknown, transitional, call and ambiguous combinations never qualify.
+    internal static bool CanJoin(byte host, byte? stream, byte? scores) =>
+        Evaluate(host, stream, scores) == true;
+
+    private static bool SinglePeer(byte? stream, byte? scores) =>
+        stream is 4 or 5 && scores is 1 or 2 or 6 or 7 or 0x10 or 0x20 or 0x60 or 0x70;
+
+    // Null means the report cannot establish a change in eligibility.
+    private static bool? Evaluate(byte host, byte? stream, byte? scores)
     {
-        // Only a new physical case cycle revokes a manual opt-out.
+        if (stream == 0) return false;
+        if (scores is not byte pair) return null;
+        int a = pair >> 4, b = pair & 15;
+        int low = Math.Min(a, b), high = Math.Max(a, b);
+        if (high is not (1 or 2 or 6 or 7)) return null;
+        if (stream is 4 or 5) return SinglePeer(stream, scores) ? host is 6 or 7 : null;
+        if (stream is not (8 or 9) || low is not (1 or 2 or 6 or 7)) return null;
+        if (host is not (6 or 7) || high == 7) return false;
+        // During playback only the observed High + Idle pair is established.
+        if (stream == 9) return low == 1 && high == 6;
+        // High joined High + Low, Max joined High + High. Max + High was refused.
+        return low < host;
+    }
+
+    internal object? Observe(bool open, bool bothInCase, bool linked, byte? stream,
+        bool worn = false, byte host = 2, byte? scores = null, bool activeArrival = false,
+        Proximity.BudStatus? status = null, long now = 0)
+    {
         if (bothInCase) _manualDisconnect = _localLink = false;
         if (_manualDisconnect) return null;
+        if (_oldLeft.HasValue && (bothInCase || now >= _until || stream is 0 or >= 6 || status?.InCase == true))
+            _oldLeft = null;
+        if (!linked && _oldLeft is bool old && status is { PrimaryLocation: 1 } bud &&
+            bud.PrimaryLeft != old && SinglePeer(stream, scores))
+        {
+            _oldLeft = null;
+            Restoring = true;
+            return Opportunity = new object();
+        }
+        if (Restoring)
+        {
+            if (Opportunity != null && !linked && now < _until && status is { PrimaryLocation: 1, InCase: false } &&
+                SinglePeer(stream, scores)) return null;
+            Restoring = false;
+            Opportunity = null;
+        }
+        bool resume = _resumed && !linked && host >= 6;
+        _resumed = false;
+        // An eviction must not become a fresh invitation on the next advert.
+        if (resume) _localLink = false;
         bool free = !linked && stream == 0;
-        // Source count alone cannot show whether either incumbent is idle.
-        // On this model plain[10] carries their two independent TiPi scores.
-        bool quiet = !linked && worn && stream is 0 or 4 or 8;
-        bool room = quiet && (free ||
-            stream == 4 && scores is 0x01 or 0x02 or 0x10 or 0x20 ||
-            stream == 8 && scores is 0x11 or 0x12 or 0x21);
-        bool usable = free && (open || worn) || room && (_resumed || Opportunity != null);
         bool released = _otherOnly && worn;
-        _otherOnly = !_localLink && !linked && stream == 4 && worn && active;
-        bool resume = _resumed && room;
-        // A peer can drop from High to Idle during this user session.
-        // Never carry intent through playback, ambiguity or a host loss.
-        _resumed = _resumed && active && quiet && !room && scores != null;
-        _idleWorn = quiet;
-        if (!usable || !active) Opportunity = null;
+        _otherOnly = !_localLink && !linked && stream == 4 && worn && host != 1;
+
+        bool? allowed = Evaluate(host, stream, scores);
+        bool join = !linked && !_localLink && worn && allowed == true;
+        bool becameEligible = join && _eligible == false;
+        // An unknown report cancels a queued write. It must not turn a
+        // repeated score into a second invitation or bootstrap a first scan.
+        if (allowed.HasValue) _eligible = join;
+        bool usable = (free && host != 1 && (open || worn)) || join;
+        if (!usable) Opportunity = null;
         if (!open && bothInCase)
         {
             _closed = true;
@@ -64,21 +121,24 @@ internal sealed class CaseCycle
             return null;
         }
 
-        bool opening = _closed && (open || worn);
+        bool opening = (_closed || activeArrival) && (open || worn);
         if (opening) _closed = false;
         bool removed = _awaitWear && worn;
         if (!free || worn || opening) _awaitWear = false;
-        // First sighting may already be open. Wait for actual wear in that
-        // case. Never reuse an earlier opening after a competing source.
         if (open && bothInCase && free && !opening && Opportunity == null)
             _awaitWear = true;
-        if (!usable || !active || Opportunity != null || !(resume || free && (opening || removed || released))) return null;
+
+        // A startup snapshot establishes the baseline. A fresh report after
+        // input or a transition into eligibility can issue one silent request.
+        bool trigger = free ? opening || removed || released || resume && worn
+                            : join && (opening || resume || becameEligible);
+        if (!usable || !trigger || Opportunity != null) return null;
         return Opportunity = new object();
     }
 
     internal void Reset()
     {
-        _closed = _otherOnly = _awaitWear = _resumed = _idleWorn = false;
-        Opportunity = null;
+        _closed = false;
+        LostSight();
     }
 }

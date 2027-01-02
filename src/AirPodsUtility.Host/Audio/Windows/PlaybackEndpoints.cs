@@ -98,8 +98,16 @@ internal sealed class PlaybackEndpoints
     // while the render endpoint is unplugged, including after a local Disconnect.
     internal async Task<bool> EnsureAsync(ulong address, bool linked, CancellationToken ct,
         int warmMs = 2000, int coldMs = 6000, int retryMs = 7000, bool once = false,
-        Func<CancellationToken, Task>? repair = null, int settleMs = 800)
+        Func<CancellationToken, Task>? repair = null, int settleMs = 800, Task<bool>? preparation = null)
     {
+        // A silent request can still be inside the driver. Join its result
+        // before taking the write slot. Only the promoted caller owns the deadline.
+        if (preparation != null && await preparation.WaitAsync(ct).ConfigureAwait(false))
+        {
+            Log.Info("playback", $"{Mac.Format(address)}: joining accepted preconnection");
+            return await WaitAsync(address, true, ct.CanBeCanceled ? Timeout.InfiniteTimeSpan :
+                TimeSpan.FromMilliseconds(coldMs), ct).ConfigureAwait(false);
+        }
         long start = Environment.TickCount64;
         bool accepted = linked && !once && repair != null;
         for (int attempt = 1; attempt <= 2; attempt++)

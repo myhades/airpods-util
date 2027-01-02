@@ -15,6 +15,7 @@ internal sealed class SessionRouting
     internal event Action<AapSession, ulong>? Moved;
     internal event Action<AapSession>? LocalTakeover;
     internal event Action<AapSession, long?, ulong>? RemoteLoss;
+    internal event Action<ulong, bool>? IdleDeparture;
 
     internal SessionRouting(AapSession pair, SettingsStore settings, PlaybackGuard? playback,
         Func<ulong, bool>? priming, CancellationToken lifetime,
@@ -86,6 +87,9 @@ internal sealed class SessionRouting
     internal void LinkLost(byte marker)
     {
         var state = _pair.State;
+        if (Enabled && state.Status == SessionStatus.Ready &&
+            marker is BudDeparture.Left or BudDeparture.Right)
+            IdleDeparture?.Invoke(_pair.Address, marker == BudDeparture.Left);
         var loss = Route.Handoff.ClassifyLoss(marker, Environment.TickCount64, Route.LocalSource,
             Enabled && state.Status == SessionStatus.Ready,
             state.PrimaryEar == EarStatus.InEar && state.SecondaryEar == EarStatus.InEar,

@@ -346,6 +346,7 @@ internal sealed class StatusPipeServer(Engine engine)
             (ServiceState state, string detail) = engine.State;
             TrySend(pipe, Message(state, detail));
         }
+        ulong intent = 0;
         try
         {
             var buffer = new byte[64];
@@ -363,6 +364,16 @@ internal sealed class StatusPipeServer(Engine engine)
                         break;
                     case Protocol.Retry:
                         engine.Retry();
+                        break;
+                    case Protocol.ConnectIntent when n == 10 && intent == 0:
+                        ulong peer = BinaryPrimitives.ReadUInt64LittleEndian(buffer.AsSpan(1));
+                        if (peer is > 0 and <= 0xFFFFFFFFFFFF && DeviceIdentity.ProtectStartup(peer))
+                        {
+                            intent = peer;
+                            engine.ConnectIntent(intent, pipe, true);
+                            Log.Info("boot", $"{intent:X12}: client connection requested");
+                        }
+                        lock (_lock) TrySend(pipe, [Protocol.ConnectIntent, intent != 0 ? (byte)1 : (byte)0]);
                         break;
                     case Protocol.IncomingSetup:
                         bool incoming = n == 10 && engine.TakeIncomingSetup(BinaryPrimitives.ReadUInt64LittleEndian(buffer.AsSpan(1)));
@@ -396,6 +407,7 @@ internal sealed class StatusPipeServer(Engine engine)
         }
         finally
         {
+            if (intent != 0) engine.ConnectIntent(intent, pipe, false);
             lock (_lock)
             {
                 _clients.Remove(pipe);

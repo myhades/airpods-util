@@ -7,6 +7,15 @@ internal sealed partial class HciProxy
     private readonly StartupPages _startupPages = new();
     private bool? _pendingPageScan;
 
+    internal void ConnectIntent(ulong address, object owner, bool active)
+    {
+        lock (_gate)
+        {
+            if (active) _startupPages.BeginConnect(address, owner);
+            else _startupPages.EndConnect(address, owner);
+        }
+    }
+
     // Called on the ordered USB control queue. Complete the HCI command locally
     // without touching the controller or its (possibly partial) event stream.
     internal bool FilterStartupCommand(ReadOnlySpan<byte> command)

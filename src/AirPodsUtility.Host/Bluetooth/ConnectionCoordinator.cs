@@ -117,6 +117,7 @@ internal sealed partial class ConnectionCoordinator : IAsyncDisposable
     {
         session.Changed += OnSessionChanged;
         session.Routing.RemoteLoss += OnRemoteLoss;
+        session.Routing.IdleDeparture += _nearby.IdleDeparture;
         session.Routing.Moved += OnMoved;
         session.Routing.LocalTakeover += OnLocalTakeover;
         // An AAP session can be replaced while its ACL survives. Do not
@@ -150,6 +151,7 @@ internal sealed partial class ConnectionCoordinator : IAsyncDisposable
     {
         session.Changed -= OnSessionChanged;
         session.Routing.RemoteLoss -= OnRemoteLoss;
+        session.Routing.IdleDeparture -= _nearby.IdleDeparture;
         session.Routing.Moved -= OnMoved;
         session.Routing.LocalTakeover -= OnLocalTakeover;
     }
@@ -221,8 +223,13 @@ internal sealed partial class ConnectionCoordinator : IAsyncDisposable
     {
         bool Current() => Automatic(id) && _nearby.StillOpen(id, opportunity) &&
             !_connections.IsLinkUp(id) && _connections.Session == null;
+        bool blocked = _active.BlocksPreparation(id, _nearby.Restoring(id, opportunity));
         if (_preparing != null || _attempts.Pending.Count != 0 || _disconnects.Count != 0 ||
-            _active.BlocksPreparation(id) || RecentDisconnect || !Current()) return;
+            blocked || RecentDisconnect || !Current())
+        {
+            Log.Info("nearby", $"Preparation skipped: preparing={_preparing != null}, pending={_attempts.Pending.Count}, disconnects={_disconnects.Count}, standby={blocked}, recent={RecentDisconnect}, automatic={Automatic(id)}, valid={_nearby.StillOpen(id, opportunity)}, linked={_connections.IsLinkUp(id)}, session={_connections.Session != null}");
+            return;
+        }
 
         // The Bluetooth audio driver is allowed to change the default endpoint.
         // Leave an existing local stream alone. Never prime or request routing.
@@ -230,7 +237,13 @@ internal sealed partial class ConnectionCoordinator : IAsyncDisposable
         try
         {
             int hr = await _transport.PrepareAsync(id, () =>
-                Native.apu_audio_intent(0) == 0 && Current() && ReferenceEquals(Volatile.Read(ref _preparing), attempt));
+            {
+                int intent = Native.apu_audio_intent(0);
+                bool valid = Current() && ReferenceEquals(Volatile.Read(ref _preparing), attempt);
+                if (intent != 0 || !valid)
+                    Log.Info("nearby", $"Preparation cancelled: audioIntent={intent}, valid={valid}");
+                return intent == 0 && valid;
+            });
             attempt.Accepted.TrySetResult(hr == 0);
             if (hr == 0 && ReferenceEquals(_preparing, attempt))
             {
@@ -298,7 +311,8 @@ internal sealed partial class ConnectionCoordinator : IAsyncDisposable
         ulong address = render.Address;
         int generation = render.Generation;
         bool Current() => !_exiting && _transport.Monitor == render && generation == render.Generation && render.Active;
-        bool handled = _active.ReturningAddress == address || IsPreparing(address);
+        // Preparation hides Connecting only. Active publishes its own success.
+        bool handled = _active.ReturningAddress == address;
         if (IsPreparing(address)) FinishPreparation();
         try
         {

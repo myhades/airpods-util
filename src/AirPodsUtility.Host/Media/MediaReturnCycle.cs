@@ -79,6 +79,11 @@ internal sealed class MediaReturnCycle(ulong address)
     }
 
     internal int Retire() => State == Phase.Armed ? Enter(Phase.Retiring) : -1;
+    // Retiring waits for link-loss classification. Once a bud swap is
+    // confirmed, this idle grace period must not veto the one rejoin.
+    internal bool CanPrepare(bool active, bool restoring) =>
+        !active && (State is Phase.Watching or Phase.Armed || restoring && State == Phase.Retiring);
+
     internal bool CanFollowRender => State is Phase.Armed or Phase.Retiring;
     internal bool BeginWatch()
     {

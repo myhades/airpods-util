@@ -50,7 +50,7 @@ internal sealed partial class ConnectionCoordinator
             if (!mediaReturn && _nearby.Offers.FirstOrDefault(o => o.Address == address) is { } offer && offer.State is OfferState.Offer or OfferState.Failed)
             {
                 Log.Info("connect", $"connect {Mac.Format(address)}: through the nearby offer ({offer.State})");
-                if (!await _nearby.AcceptAsync(address, token => ConnectAudioAsync(address, false, token), ct))
+                if (!await _nearby.AcceptAsync(address, token => ConnectAudioAsync(address, false, token, preparation), ct))
                     failure = ConnectionFailure.Connect;
             }
             else if (Find(address) is not { LinkUp: true } && Native.GetInterfaces(Native.RadioInterface).Count == 0)
@@ -90,15 +90,10 @@ internal sealed partial class ConnectionCoordinator
         try
         {
             bool linked = _connections.IsLinkUp(address);
+            using var intent = linked ? null : await ServiceStatus.BeginConnectAsync(address, ct);
+            ct.ThrowIfCancellationRequested();
             var original = _connections.Session;
-            // An accepted silent request already owns the driver operation.
-            // Promote its wait, never page again just because playback began.
-            if (preparation != null && await preparation.Accepted.Task.WaitAsync(ct))
-            {
-                if (!await _transport.WaitAsync(address, true, TimeSpan.FromMilliseconds(MediaReturnCycle.TimeoutMs), ct))
-                    return false;
-            }
-            else if (!await _transport.EnsureReadyAsync(address, linked, once, ct,
+            if (!await _transport.EnsureReadyAsync(address, linked, once, ct, preparation?.Accepted.Task,
                 linked && !once && original?.Address == address ? token => _connections.VerifyControlAsync(original, token) : null))
                 return false;
             if (!await _connections.EnsureConnectedAsync(address, ct)) return false;

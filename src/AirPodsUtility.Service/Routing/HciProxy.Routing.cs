@@ -52,14 +52,31 @@ internal sealed partial class HciProxy
         }
         bool participate = link.Did?.KeepHandsFreeControl == true;
         if (!participate && opcode is not (0x2E or 0x0E)) return;
+        if (opcode == 0x06)
+        {
+            link.Routes.ObserveWear(packet[6..]);
+            return;
+        }
+        if (opcode == 0x08)
+        {
+            link.Routes.ObserveRole(packet[6..], Environment.TickCount64);
+            return;
+        }
         if (opcode == 0x2E)
         {
-            var hosts = SmartRouting.ReadHosts(packet, _localAddress);
+            var table = TiPiTable.Read(packet);
+            if (table.Count == 0 || _localAddress == 0) return;
             long now = Environment.TickCount64;
+            var hosts = link.Routes.Describe(table, _localAddress, now);
             ulong peer = hosts.Peer;
             if (link.Routes.ObserveHosts(hosts, packet.Length, now))
-                Log.Info("route", $"TiPi dual={peer != 0}, third={hosts.Third}, local={hosts.LocalState}/{hosts.LocalFlags:X2}, peerFlags={hosts.PeerFlags:X2}, localAudio={link.Routes.Source == _localAddress}");
+                Log.Info("route", $"TiPi dual={peer != 0}, rows={table.Count}, incoming={hosts.Incoming}, third={hosts.Third}, local={hosts.LocalState}/{hosts.LocalFlags:X2}, peerFlags={hosts.PeerFlags:X2}, localAudio={link.Routes.Source == _localAddress}");
             if (!participate || !link.AapDevice) return;
+            if (link.Routes.ObservePriority(table, _localAddress, now) is { } priority)
+            {
+                Log.Info("route", "Restoring the returning peer to the priority list after a primary change");
+                SendL2capLocked(link, ch.RemoteCid, priority);
+            }
             bool wasOwner = link.Routing?.OwnsAudio == true;
             bool rebound = link.Routes.Bind(hosts, link.Did?.MacLabel == true, now, _localAddress);
             bool ownerNow = link.Routing?.OwnsAudio == true;
@@ -86,11 +103,11 @@ internal sealed partial class HciProxy
                 ConfirmBoundStartLocked(link, ch, route, true);
             TrySetSupervisionLocked(link);
         }
-        else if (opcode == 9 && packet.Length == 11 && packet[6] == 6 && packet[7] <= 1 &&
-            link.Routing is { } owner)
+        else if (opcode == 9 && packet.Length == 11 && packet[6] == 6 && packet[7] <= 1)
         {
-            Log.Info("route", $"Ownership report: local={packet[7] == 1}, previous={owner.OwnsAudio}");
-            owner.SetOwnership(packet[7] == 1);
+            if (link.Routing is { } owner)
+                Log.Info("route", $"Ownership report: local={packet[7] == 1}, previous={owner.OwnsAudio}");
+            link.Routes.ObserveOwnership(packet[7] == 1);
         }
         else if (opcode == 0x11 && link.Routing is { } pair && ch.IsOpen)
         {

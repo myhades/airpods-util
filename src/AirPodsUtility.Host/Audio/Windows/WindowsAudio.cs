@@ -77,7 +77,7 @@ internal sealed class WindowsAudio
     }
 
     internal Task<bool> ConnectAsync(ulong address, bool linked, bool once, CancellationToken ct,
-        Func<CancellationToken, Task<bool>>? verifyControl)
+        Task<bool>? preparation, Func<CancellationToken, Task<bool>>? verifyControl)
     {
         async Task Repair(CancellationToken token)
         {
@@ -85,7 +85,8 @@ internal sealed class WindowsAudio
             Log.Info("playback", $"{Mac.Format(address)}: requesting guarded render repair");
             await ServiceStatus.RepairRenderAsync(address, token).WaitAsync(token).ConfigureAwait(false);
         }
-        return Endpoints.EnsureAsync(address, linked, ct, once: once, repair: verifyControl == null ? null : Repair);
+        return Endpoints.EnsureAsync(address, linked, ct, once: once, repair: verifyControl == null ? null : Repair,
+            preparation: preparation);
     }
 
     internal void Detach(ulong address) => _writes.Detach(address);

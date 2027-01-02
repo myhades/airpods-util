@@ -60,6 +60,15 @@ internal sealed partial class TrayApp
                 SavePrefs(_prefs with { UpdateInterval = m.Code });
                 CheckIfDue();
                 break;
+            case "updateChannel" when m.Code is "stable" or "beta":
+                if (_prefs.UpdateChannel != m.Code)
+                {
+                    _release = null;
+                    _updateStatus = null;
+                    SavePrefs(_prefs with { UpdateChannel = m.Code, LastUpdateCheck = default });
+                    CheckIfDue();
+                }
+                break;
             case "checkUpdates":
                 CheckUpdates(true);
                 break;

@@ -11,6 +11,21 @@ internal static partial class SmartRouting
     internal static TiPiTable.Snapshot ReadHosts(ReadOnlySpan<byte> report, ulong local) =>
         local == 0 ? default : TiPiTable.Read(report).Describe(local);
 
+    // The local owner goes first. Unlike 0x2E, the two addresses are in HCI order.
+    internal static byte[] PriorityList(ulong local, ulong peer)
+    {
+        byte[] frame = new byte[19];
+        frame[0] = frame[2] = 4;
+        frame[4] = 0x14;
+        frame[6] = 2;
+        for (int i = 0; i < 6; i++)
+        {
+            frame[7 + i] = (byte)(local >> (8 * i));
+            frame[13 + i] = (byte)(peer >> (8 * i));
+        }
+        return frame;
+    }
+
     // 1 = ordinary remote loss, 2 = require a new verified proximity report.
     // 0x14 by itself does not identify a third host, even during playback.
     // 3 = interrupted handoff only. The client must also match a specific

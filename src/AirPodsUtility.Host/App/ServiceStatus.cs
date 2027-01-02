@@ -81,10 +81,21 @@ internal sealed class ServiceStatus : IDisposable
 
     private static async Task<bool> RequestAsync(ulong address, byte op, bool enabled, CancellationToken ct, byte? argument = null)
     {
+        using var pipe = await OpenRequestAsync(address, op, enabled, ct, argument).ConfigureAwait(false);
+        return pipe != null;
+    }
+
+    // Keep the acknowledged pipe open only for this client-initiated connection.
+    internal static Task<NamedPipeClientStream?> BeginConnectAsync(ulong address, CancellationToken ct) =>
+        OpenRequestAsync(address, ServicePipes.ConnectIntent, true, ct, null);
+
+    private static async Task<NamedPipeClientStream?> OpenRequestAsync(ulong address, byte op, bool enabled, CancellationToken ct, byte? argument)
+    {
+        NamedPipeClientStream? pipe = null;
         try
         {
-            using var pipe = await Task.Run(() => ServicePipes.Connect(ServicePipes.ServicePipe, out _)).ConfigureAwait(false);
-            if (pipe == null) return false;
+            pipe = await Task.Run(() => ServicePipes.Connect(ServicePipes.ServicePipe, out _)).ConfigureAwait(false);
+            if (pipe == null) return null;
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(3000);
             timeout.Token.ThrowIfCancellationRequested();
@@ -99,16 +110,20 @@ internal sealed class ServiceStatus : IDisposable
             while (true)
             {
                 int n = await pipe.ReadAsync(reply, timeout.Token).ConfigureAwait(false);
-                if (n < 2 || !pipe.IsMessageComplete) return false;
+                if (n < 2 || !pipe.IsMessageComplete) return null;
                 if (reply[0] == ServicePipes.ServiceStateMessage) continue;
-                return n == 2 && reply[0] == op && reply[1] == 1;
+                if (n != 2 || reply[0] != op || reply[1] != 1) return null;
+                var accepted = pipe;
+                pipe = null;
+                return accepted;
             }
         }
         catch (Exception e) when (e is IOException or OperationCanceledException or InvalidOperationException or UnauthorizedAccessException)
         {
             Log.Warn("service", $"Request {op:X2} failed: {e.Message}");
-            return false;
+            return null;
         }
+        finally { pipe?.Dispose(); }
     }
 
     private void SendHdVoice(ulong address, bool on)

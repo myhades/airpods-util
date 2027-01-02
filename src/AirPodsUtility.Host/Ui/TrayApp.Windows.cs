@@ -73,6 +73,7 @@ internal sealed partial class TrayApp
         w.WriteBoolean("hideTray", _prefs.HideTray);
         w.WriteBoolean("overlay", _prefs.Overlay);
         w.WriteString("updateInterval", _prefs.UpdateInterval);
+        w.WriteString("updateChannel", _prefs.UpdateChannel);
         w.WriteString("logLevel", _prefs.LogLevel);
         w.WriteBoolean("extraConnections", _prefs.ExtraConnections);
         w.WriteString("overlayPosition", _prefs.OverlayPosition);
@@ -248,10 +249,15 @@ internal sealed partial class TrayApp
             }
             if (!_prefs.ExtraConnections && kind != "connected") return;
         }
-        if (!preview && !returnStatus && ViewingHome(pair?.Address ?? target.GetValueOrDefault())) return;
+        if (!preview && !returnStatus && ViewingHome(pair?.Address ?? target.GetValueOrDefault()))
+        {
+            if (kind == "connected") Log.Info("overlay", "Connected suppressed on active device page");
+            return;
+        }
         EnsureOverlay();
         if (_overlay == null) return;
         if (_connectingBanner != 0 && (preview || kind is "listening" or "lowBattery" or "charged")) return;
+        if (kind == "connected" && !preview) Log.Info("overlay", "Showing Connected");
         _standbyBanner = standbyReturn;
         _connectingBanner = kind == "connecting" ? target ?? 0 : 0;
         _takeBackPair = kind == "moved" ? pair?.Address ?? 0 : 0;

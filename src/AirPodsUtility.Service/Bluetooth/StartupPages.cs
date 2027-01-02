@@ -11,6 +11,15 @@ internal sealed class StartupPages
     private bool _enabled, _first, _late;
     private const int FirstPageMs = 3000, EarlyPageMs = 1000, NextPageMs = 20;
 
+    // A client request may sit behind other peers in the Windows paging queue.
+    // Scope the exception to the requesting pipe, independent of scan changes.
+    private readonly Dictionary<ulong, object> _intents = new();
+    internal void BeginConnect(ulong peer, object owner) => _intents[peer] = owner;
+    internal void EndConnect(ulong peer, object owner)
+    {
+        if (_intents.GetValueOrDefault(peer) == owner) _intents.Remove(peer);
+    }
+
     internal void Reset()
     {
         _enabled = false;
@@ -60,6 +69,7 @@ internal sealed class StartupPages
 
     internal bool Skip(ulong peer, bool nameOnly, bool eligible, long now)
     {
+        if (eligible && _intents.ContainsKey(peer)) return false;
         bool first = _first;
         _first = false;
         if (peer == 0) return false;

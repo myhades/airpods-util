@@ -28,11 +28,27 @@ internal static class Proximity
 
     public static bool IsLidOpen(ReadOnlySpan<byte> data) => (data[8] & 0x08) == 0;
 
-    /// <summary>Status bit 2 (both in case), bit 4 (one in case) or bit 6 (this bud in case).</summary>
-    public static bool IsBudInCase(ReadOnlySpan<byte> data) => (data[5] & 0x54) != 0;
+    // Calvados, docs/case.md, 9A348. The reporting side and the stored role
+    // are separate. Neither proves which bud currently carries the host ACL.
+    internal readonly record struct BudStatus(byte Raw)
+    {
+        public bool SenderLeft => (Raw & 0x20) != 0;
+        public bool Secondary => (Raw & 0x40) != 0;
+        public bool PrimaryLeft => SenderLeft ^ Secondary;
+        public int PrimaryLocation => (Raw >> 1) & 3;
+        public int SecondaryLocation => (Raw >> 3) & 3;
+        public bool InCase => PrimaryLocation == 2 || SecondaryLocation == 2;
+        public bool BothInCase => PrimaryLocation == 2 && SecondaryLocation == 2;
+        public bool BothWorn => PrimaryLocation == 1 && SecondaryLocation == 1;
+    }
 
-    /// <summary>Status bit 2: both buds in the case.</summary>
-    public static bool AreBothInCase(ReadOnlySpan<byte> data) => (data[5] & 0x04) != 0;
+    public static bool HasRoleLocations(ReadOnlySpan<byte> data) => ModelId(data) is 0x2014 or 0x2024 or 0x2027;
+
+    public static bool IsBudInCase(ReadOnlySpan<byte> data) => HasRoleLocations(data)
+        ? new BudStatus(data[5]).InCase : (data[5] & 0x54) != 0;
+
+    public static bool AreBothInCase(ReadOnlySpan<byte> data) => HasRoleLocations(data)
+        ? new BudStatus(data[5]).BothInCase : (data[5] & 0x04) != 0;
 
     /// <summary>Cipher for <see cref="Resolves"/>. AAP delivers the IRK least-significant byte first; AES takes it reversed.</summary>
     public static Aes CreateIrkCipher(ReadOnlySpan<byte> irk)

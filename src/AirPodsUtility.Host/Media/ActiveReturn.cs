@@ -22,8 +22,8 @@ internal sealed class ActiveReturn(ConnectionManager connections, AudioTransport
     internal ulong? ConnectingAddress => _cycle is { Connecting: true } cycle ? cycle.Address : null;
 
     internal bool HasStandby(ulong id) => Standby?.Address == id;
-    internal bool BlocksPreparation(ulong id) => HasStandby(id) &&
-        (_cycle?.State is not (Phase.Watching or Phase.Armed) || Standby!.Active);
+    internal bool BlocksPreparation(ulong id, bool restoring = false) => HasStandby(id) &&
+        _cycle?.CanPrepare(Standby!.Active, restoring) != true;
     internal void ManualDisconnect() => _manualDisconnectAt = Environment.TickCount64;
     internal void LinkDown(ulong id)
     {
@@ -244,6 +244,17 @@ internal sealed class ActiveReturn(ConnectionManager connections, AudioTransport
         seamless && reconnect && dual && primary == EarStatus.InEar && secondary == EarStatus.InEar &&
         address != 0 && address == render;
 
+    // Keep an already ranked output during one-ear use. Recreating it when
+    // playback resumes would switch the Windows default away and back.
+    internal static bool KeepForWear(EarStatus? a, EarStatus? b) =>
+        (a, b) is (EarStatus.InEar, EarStatus.OutOfEar) or (EarStatus.OutOfEar, EarStatus.InEar);
+
+    private bool KeepStandby(StandbyOutput output, AapSession? session) =>
+        session != null && session.Address == output.Address && (Eligible(session) ||
+            (!_exiting && !RecentDisconnect && session == connections.Session &&
+             session.Routing.Enabled && Settings.Get(session.Address).AllowPlaybackReturn &&
+             transport.ReadyAddress == output.Address && KeepForWear(session.State.PrimaryEar, session.State.SecondaryEar)));
+
     private bool Eligible(AapSession? session) =>
         !_exiting && !RecentDisconnect && session != null && session == connections.Session &&
         CanArm(session.Routing.Enabled, Settings.Get(session.Address).AllowPlaybackReturn, session.DualHost,
@@ -255,7 +266,7 @@ internal sealed class ActiveReturn(ConnectionManager connections, AudioTransport
         if (Standby is { Closed: true }) _ = CloseStandbyAsync();
         if (Standby is { } output)
         {
-            if (_cycle?.State == Phase.Armed && (output.RetireRequested || !Eligible(session)) && _returnWatch == null && attempts.Pending.Count == 0)
+            if (_cycle?.State == Phase.Armed && (output.RetireRequested || !KeepStandby(output, session)) && _returnWatch == null && attempts.Pending.Count == 0)
                 RetireStandbyAsync(output);
             return;
         }
@@ -272,7 +283,7 @@ internal sealed class ActiveReturn(ConnectionManager connections, AudioTransport
         {
             // Let the AAP loss reason arrive and a third-host transition settle.
             await Task.Delay(6500);
-            while (cycle.Current(token) && Standby == output && !_exiting && (output.RetireRequested || !Eligible(connections.ShownSession)) &&
+            while (cycle.Current(token) && Standby == output && !_exiting && (output.RetireRequested || !KeepStandby(output, connections.ShownSession)) &&
                    _returnWatch == null && attempts.Pending.Count == 0)
             {
                 // Removing a busy fallback would push its live stream to speakers.

@@ -83,14 +83,20 @@ public sealed class NearbyService : IDisposable
     /// </summary>
     public event Action<ulong>? CaseOpened;
     internal event Action<ulong, object>? PreparationOffered;
+    internal void IdleDeparture(ulong address, bool left)
+    {
+        lock (_lock)
+            if (_pairs.TryGetValue(address, out var pair))
+                pair.Cycle.IdleDeparture(left, Environment.TickCount64);
+    }
+
     internal void ManualDisconnect(ulong address)
     {
         lock (_lock)
             if (_pairs.TryGetValue(address, out var pair)) pair.Cycle.ManualDisconnect();
     }
 
-    private bool? _sessionActive;
-    private bool _inputActive;
+    private byte? _hostScore;
     internal void SessionActivity(byte score)
     {
         bool active = score >= 6;
@@ -100,22 +106,29 @@ public sealed class NearbyService : IDisposable
         lock (_lock)
         {
             if (_disposed) return;
-            bool resumed = active && !_inputActive && _sessionActive.HasValue;
-            bool available = score != 1;
-            if (_sessionActive == available && active == _inputActive) return;
-            _inputActive = active;
-            _sessionActive = available;
+            bool resumed = active && _hostScore is < 6;
+            bool wasActive = _hostScore is >= 6;
+            _hostScore = score;
+            if (active && wasActive) return;
             foreach (var pair in _pairs.Values)
                 pair.Cycle.Activity(resumed && pair.Present && !pair.LinkUp);
             Log.Debug("nearby", $"session active={active}, resumed={resumed}");
         }
     }
 
+    internal bool Restoring(ulong address, object opportunity)
+    {
+        lock (_lock)
+            return _pairs.TryGetValue(address, out var pair) && pair.Cycle.Opportunity == opportunity &&
+                pair.Cycle.RestoringAt(Environment.TickCount64);
+    }
+
     internal bool StillOpen(ulong address, object opportunity)
     {
         lock (_lock)
             return !_disposed && _pairs.TryGetValue(address, out var pair) && pair.Present &&
-                !pair.LinkUp && pair.Cycle.Opportunity == opportunity;
+                !pair.LinkUp && pair.Cycle.Opportunity == opportunity &&
+                (pair.Cycle.RestoringAt(Environment.TickCount64) || pair.Stream == 0 || CaseCycle.CanJoin(_hostScore ?? 2, pair.Stream, pair.Scores));
     }
     internal event Action<ulong, PodBatteries>? BatteryChanged;
 
@@ -411,12 +424,19 @@ public sealed class NearbyService : IDisposable
             bool streamChanged = pair.Stream != stream || pair.Scores != scores;
             pair.Scores = scores;
             pair.Stream = stream;
+            // The same absence interval used for expiry must have elapsed under
+            // this scan. A startup snapshot or a repeated packet is not an arrival.
+            bool activeArrival = !pair.Present && _hostScore is >= 6 && Environment.TickCount64 - _scanStart >= GoneMs;
             changed = Update(pair, data, model, batteries);
             opportunity = pair.Cycle.Observe(pair.LidOpen, Proximity.AreBothInCase(data), pair.LinkUp, stream,
-                worn: (data[5] & 0x0A) == 0x0A && !pair.BudInCase, active: _sessionActive != false, scores: scores);
+                worn: new Proximity.BudStatus(data[5]).BothWorn && !pair.BudInCase, host: _hostScore ?? 2, scores: scores,
+                activeArrival: activeArrival, status: Proximity.HasRoleLocations(data)
+                    ? new Proximity.BudStatus(data[5]) : null, now: Environment.TickCount64);
+            if (opportunity != null && pair.Cycle.Restoring)
+                Log.Info("nearby", "Primary changed after idle departure, offering silent rejoin");
             if (opportunity != null) prepare = pair.Address;
             if (streamChanged || opportunity != null)
-                Log.Info("nearby", $"{Mac.Format(pair.Address)}: sources={stream >> 2}, audio={stream & 3}, scores={scores:X2}, prepare={opportunity != null}");
+                Log.Info("nearby", $"{Mac.Format(pair.Address)}: sources={stream >> 2}, audio={stream & 3}, scores={scores:X2}, host={_hostScore}, activeArrival={activeArrival}, prepare={opportunity != null}");
             // Reuse verified advertisements even when a closed lid hides the connection offer.
             if (!pair.LinkUp && pair.LastBattery != batteries)
             {
@@ -489,9 +509,14 @@ public sealed class NearbyService : IDisposable
         bool wasOpen = pair.LidOpen;
         pair.LidOpen = Proximity.IsLidOpen(data);
         bool budInCase = Proximity.IsBudInCase(data);
-        if (arrived || wasOpen != pair.LidOpen || budInCase != pair.BudInCase)
+        if (arrived || wasOpen != pair.LidOpen || pair.LastBudStatus != data[5])
         {
-            Log.Info("nearby", $"{Mac.Format(pair.Address)} lid {(pair.LidOpen ? "open" : "closed")}, bud in case={budInCase}, linkUp={pair.LinkUp}");
+            pair.LastBudStatus = data[5];
+            var status = new Proximity.BudStatus(data[5]);
+            string roles = Proximity.HasRoleLocations(data)
+                ? $", sender={(status.SenderLeft ? "L" : "R")}, primary={(status.PrimaryLeft ? "L" : "R")}, locations={status.PrimaryLocation}/{status.SecondaryLocation}"
+                : "";
+            Log.Info("nearby", $"{Mac.Format(pair.Address)} lid bit={(pair.LidOpen ? "open" : "closed")}, bud in case={budInCase}, linkUp={pair.LinkUp}, status={data[5]:X2}, lid={data[8]:X2}, stream={data[10]:X2}{roles}");
         }
         pair.BudInCase = budInCase;
         pair.InClosedCase = !pair.LidOpen && Proximity.AreBothInCase(data);
@@ -735,6 +760,7 @@ public sealed class NearbyService : IDisposable
         public bool LinkUp { get; set; }
         public bool Present { get; set; }
         public bool LidOpen { get; set; }
+        public byte? LastBudStatus { get; set; }
         /// <summary>Last advert's bud-in-case flag.</summary>
         public bool BudInCase { get; set; }
         /// <summary>Last advert: lid closed with both buds in the case (the case sends a short burst, then goes silent).</summary>

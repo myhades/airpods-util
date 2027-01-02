@@ -2,6 +2,12 @@ using System.Buffers.Binary;
 
 namespace AirPodsUtility;
 
+// Session-end markers. These identify the old primary, not an audio transfer.
+internal static class BudDeparture
+{
+    internal const byte Left = 4, Right = 5;
+}
+
 // Shared by the service and desktop client. 0x2E includes offline history.
 // Addresses here are network-order, unlike the address in a source report.
 internal readonly ref struct TiPiTable
@@ -15,7 +21,11 @@ internal readonly ref struct TiPiTable
     public int Count => _rows.Length / 8;
     public readonly record struct Host(ulong Address, byte State, byte Flags)
     {
-        public bool Owner => State == Connected && (Flags & 2) != 0;
+        // macOS reports these flags even on offline history rows.
+        public bool TiPiState => (Flags & 1) != 0;
+        public bool OwnershipBit => (Flags & 2) != 0;
+        public bool LastPlayer => (Flags & 4) != 0;
+        public bool Owner => State == Connected && OwnershipBit;
     }
     public Host this[int index]
     {
@@ -42,21 +52,24 @@ internal readonly ref struct TiPiTable
     }
 
     public readonly record struct Snapshot(ulong Peer, bool Third, int LocalState, byte LocalFlags,
-        byte PeerFlags, ulong Pending, ulong First, ulong Second)
+        byte PeerFlags, ulong Pending, ulong First, ulong Second, ulong ReturningPeer = 0)
     {
         public bool Incoming => Pending != 0;
     }
 
-    public Snapshot Describe(ulong local)
+    public Snapshot Describe(ulong local, ulong previous = 0)
     {
         if (Count == 0) return default;
         int connected = 0, joining = 0;
         ulong first = 0, second = 0, pending = 0;
         Host self = default, peer = default;
+        ulong offline = 0;
         for (int i = 0; i < Count; ++i)
         {
             var host = this[i];
             if (host.Address == local) self = host;
+            else if (host.State == Offline && (Count == 2 || host.Address == previous))
+                offline = host.Address;
             if (host.State == Joining)
             {
                 joining++;
@@ -73,8 +86,14 @@ internal readonly ref struct TiPiTable
         bool incoming = joining == 1 && connected == 1 && self.Owner;
         bool third = Count >= 3 && self.Address != 0 &&
             (joining != 0 || connected > 2 || self.State == Offline);
+        // Preserve the distinction between an unambiguous absent partner
+        // and a different or contested admission. Pending requires ownership,
+        // but the peer's reverse protection is relevant in either direction.
+        ulong returning = self.State == Connected && connected == 1
+            ? joining switch { 0 => offline, 1 => pending, _ => 0 }
+            : 0;
         return new(dual && self.State == Connected ? peer.Address : 0, third,
             self.Address != 0 ? self.State : -1, self.Flags, peer.Flags, incoming ? pending : 0,
-            dual ? first : 0, dual ? second : 0);
+            dual ? first : 0, dual ? second : 0, returning);
     }
 }

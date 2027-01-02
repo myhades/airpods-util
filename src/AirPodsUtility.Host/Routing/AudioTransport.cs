@@ -45,7 +45,8 @@ internal sealed class AudioTransport(WindowsAudio windows) : IDisposable
     internal void Refresh() => windows.Endpoints.Notify();
     internal void Diagnose(ulong id, string reason) => windows.Endpoints.Diagnose(id, reason);
     internal Task<bool> EnsureReadyAsync(ulong id, bool linked, bool once, CancellationToken ct,
-        Func<CancellationToken, Task<bool>>? verifyControl) => windows.ConnectAsync(id, linked, once, ct, verifyControl);
+        Task<bool>? preparation, Func<CancellationToken, Task<bool>>? verifyControl) =>
+        windows.ConnectAsync(id, linked, once, ct, preparation, verifyControl);
     internal async Task<bool> IsReadyAsync(ulong id, CancellationToken ct = default) =>
         await windows.Endpoints.ReadAsync(id, ct).ConfigureAwait(false) == true;
     internal Task<bool> WaitAsync(ulong id, bool active, TimeSpan budget, CancellationToken ct) =>

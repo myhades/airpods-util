@@ -285,6 +285,20 @@ internal static class DidChecks
             !DeviceIdentity.ProtectStartup(target, off, 1) || DeviceIdentity.ProtectStartup(target, off, null) ||
             DeviceIdentity.ProtectStartup(target, off, 0) || DeviceIdentity.ProtectStartup(target + 1, off, 1) ||
             DeviceIdentity.ProtectStartup(target, null, 1)) throw new Exception("Startup policy isolation");
+        StartupPages manual = new();
+        object previous = new(), current = new();
+        manual.Scan(true, 0);
+        manual.Skip(2, false, false, 300);
+        manual.BeginConnect(1, previous);
+        manual.Complete(2, 5500, 4);
+        if (manual.Skip(1, false, true, 5501) || manual.Skip(1, true, true, 5502) ||
+            !manual.Skip(3, false, true, 5503))
+            throw new InvalidOperationException("Queued client page must bypass only its own startup guard");
+        manual.BeginConnect(1, current);
+        manual.EndConnect(1, previous);
+        if (manual.Skip(1, false, true, 5504)) throw new InvalidOperationException("Stale pipe close");
+        manual.EndConnect(1, current);
+        if (!manual.Skip(1, false, true, 5505)) throw new InvalidOperationException("Client exception leaked");
         StartupPages sweep = new();
         if (sweep.Skip(1, false, true, 0)) throw new InvalidOperationException("No startup");
         sweep.Scan(true, 1);
