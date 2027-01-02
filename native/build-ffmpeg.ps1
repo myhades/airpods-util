@@ -1,6 +1,6 @@
 # Builds minimal LGPL FFmpeg DLLs (avcodec with only the aac and sbc decoders and the sbc encoder, avutil, swresample), x64, MSVC.
 # Hybrid CRT (static vcruntime + system UCRT): DLLs import only Windows/UCRT DLLs and each other.
-# Needs MSYS2 at C:\msys64 (pinned make, diffutils, nasm packages are installed by this script).
+# Needs MSYS2 (set MSYS2_ROOT for a non-default directory) (pinned make, diffutils, nasm packages are installed by this script).
 # Output: .build\native\bin\{avcodec,avutil,swresample}-*.dll (headers + import libs: .build\native\ffmpeg)
 $ErrorActionPreference = 'Stop'
 # Windows PowerShell 5.1 downloads many times slower while drawing the progress bar.
@@ -26,9 +26,11 @@ $src = "$root\src\ffmpeg"
 $obj = "$root\obj\ffmpeg"
 $prefix = "$root\ffmpeg"
 $bin = "$root\bin"
-$bash = 'C:\msys64\usr\bin\bash.exe'
+$msys = if ($env:MSYS2_ROOT) { $env:MSYS2_ROOT } else { 'C:\msys64' }
+$bash = Join-Path $msys 'usr\bin\bash.exe'
+$cygpath = Join-Path $msys 'usr\bin\cygpath.exe'
 if (-not (Test-Path $bash)) {
-    throw 'MSYS2 not found at C:\msys64 (winget install MSYS2.MSYS2)'
+    throw "MSYS2 not found at $msys. Set MSYS2_ROOT or install MSYS2."
 }
 New-Item -ItemType Directory -Force $dl, $bin | Out-Null
 
@@ -44,7 +46,7 @@ if ($LASTEXITCODE) {
 # MSYS2 paths, single-quoted for the shell.
 $packages = foreach ($name in $MsysPackages.Keys) {
     Get-Pinned "$MsysRepo/$name" "$dl\$name" $MsysPackages[$name]
-    "'$(& 'C:\msys64\usr\bin\cygpath.exe' -u "$dl\$name")'"
+    "'$(& $cygpath -u "$dl\$name")'"
 }
 & $bash -lc "pacman -U --noconfirm $packages"
 if ($LASTEXITCODE) {
@@ -55,7 +57,7 @@ if ($LASTEXITCODE) {
 Import-Msvc
 $env:MSYS2_PATH_TYPE = 'inherit'
 
-$u = @(foreach ($p in "$PSScriptRoot\build-ffmpeg.sh", "$src\ffmpeg-$Version", $obj, $prefix) { & 'C:\msys64\usr\bin\cygpath.exe' -u $p })
+$u = @(foreach ($p in "$PSScriptRoot\build-ffmpeg.sh", "$src\ffmpeg-$Version", $obj, $prefix) { & $cygpath -u $p })
 & $bash -l @u
 if ($LASTEXITCODE) {
     throw 'FFmpeg build failed'
