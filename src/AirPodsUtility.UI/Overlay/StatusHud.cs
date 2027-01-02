@@ -333,22 +333,6 @@ internal static class StatusHud
     private static FrameworkElement Gauge(int? pct, bool light)
     {
         var circle = new Grid { Width = 36, Height = 36 };
-        var ink = new SolidColorBrush(pct <= 20
-            ? light ? Windows.UI.Color.FromArgb(255, 255, 55, 60) : Windows.UI.Color.FromArgb(255, 255, 65, 69)
-            : Windows.UI.Color.FromArgb(255, 47, 209, 88));
-        circle.Children.Add(new Ellipse { StrokeThickness = 4,
-            Stroke = pct == 100 ? ink : new SolidColorBrush(light ? Windows.UI.Color.FromArgb(64, 0, 0, 0) : Windows.UI.Color.FromArgb(38, 255, 255, 255)) });
-        if (pct is > 0 and < 100)
-        {
-            double angle = pct.Value * Math.PI / 50;
-            var arc = new PathFigure { StartPoint = new(18, 2) };
-            arc.Segments.Add(new ArcSegment { Point = new(18 + Math.Sin(angle) * 16, 18 - Math.Cos(angle) * 16),
-                Size = new(16, 16), IsLargeArc = pct > 50, SweepDirection = SweepDirection.Clockwise });
-            var geometry = new PathGeometry();
-            geometry.Figures.Add(arc);
-            circle.Children.Add(new Microsoft.UI.Xaml.Shapes.Path { Data = geometry, StrokeThickness = 4,
-                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, Stroke = ink });
-        }
         circle.Children.Add(Text(pct?.ToString() ?? "–", 11.75, 700, light ? .4 : .303, 0, light));
         AutomationProperties.SetName(circle, pct is null ? "Battery unavailable" : $"{pct}%");
         return circle;

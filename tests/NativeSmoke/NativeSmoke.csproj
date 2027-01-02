@@ -3,6 +3,8 @@
     <OutputType>Exe</OutputType>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/AirPodsUtility.UI/Overlay/BatteryArc.cs" Link="BatteryArc.cs" />
+    <Compile Include="../../src/AirPodsUtility.UI/Overlay/InkTransition.cs" Link="InkTransition.cs" />
     <Compile Include="../../src/AirPodsUtility.Service/Audio/EndpointEffects.cs" Link="EndpointEffects.cs" />
     <Compile Include="../../src/AirPodsUtility.Service/Audio/AudioChannels.cs" Link="AudioChannels.cs" />
     <Compile Include="../../src/AirPodsUtility.Service/Audio/AvdtpState.cs" Link="AvdtpState.cs" />

@@ -81,14 +81,50 @@ internal sealed class InkTransition
         }
     }
 
-    internal byte[] At(double now, bool settle = false)
+    private BatteryArc? _battery;
+    internal bool Animating => Active != InkPart.None || _battery is { Active: true };
+
+    // The full gauge is one blurReplace layer. Its contents can keep moving
+    // while it comes into focus, without resetting the replacement clock.
+    internal void UpdateContent(byte[] pixels, InkPart changes, double now, bool animate,
+        bool gauge, int? percent, bool light)
     {
+        if (Animating) At(now);
+        if ((changes & InkPart.Accessory) != 0)
+        {
+            if (gauge)
+            {
+                if (_battery != null) changes &= ~InkPart.Accessory;
+                _battery ??= new BatteryArc(_width, _height, light);
+                _battery.Update(pixels, percent, now, animate);
+                if (ReferenceEquals(pixels, _frame))
+                {
+                    var (_, left, _, size, _) = _parts[3];
+                    for (int row = 0; row < _height; ++row)
+                        Array.Clear(_frame, (row*_width+left)*4, size*4);
+                }
+            }
+            else _battery = null;
+        }
+        Update(pixels, changes, now, animate);
+        if (_battery != null) At(now);
+    }
+
+    internal byte[] At(double now)
+    {
+        if (_battery != null)
+        {
+            var (_, left, _, size, _) = _parts[3];
+            var dest = (Active & InkPart.Accessory) != 0 ? _to : _frame;
+            _battery.Paint(dest, left, size, now);
+        }
         for (int n = 0; n < _parts.Length; ++n)
         {
             var (part, x, y, w, h) = _parts[n];
             if ((Active & part) == 0) continue;
             double milliseconds = now - _started[n];
-            if (settle || milliseconds >= Duration)
+            const double duration = Duration;
+            if (milliseconds >= duration)
             {
                 for (int j = y; j < y + h; j++)
                 {

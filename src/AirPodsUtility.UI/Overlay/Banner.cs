@@ -147,7 +147,7 @@ internal sealed partial class Banner : Window
         // for its exit and also bounds its lifetime if rendering is suspended.
         bool entering = _animate && !_holdOnly && ms + _entryOffset < StatusHud.FadeInMs;
         bool exiting = _animate && ms >= ExitWake;
-        bool active = entering || exiting || CloseAnimating || _ink is { Active: not InkPart.None };
+        bool active = entering || exiting || CloseAnimating || _ink is { Animating: true };
         if (active == _rendering && _deadline.IsEnabled) return;
         SetRendering(active);
         double until = !_animate || exiting ? Lifetime : ExitWake;
@@ -192,8 +192,8 @@ internal sealed partial class Banner : Window
             _opacity *= _exitPose.Alpha;
             _glass.Focus = _exitPose.Focus;
         }
-        if (_ink is { Active: not InkPart.None })
-            foreground = _ink.At(_contentClock.Elapsed.TotalMilliseconds, settle: exit);
+        double now = _contentClock.Elapsed.TotalMilliseconds;
+        if (_ink is { Animating: true }) foreground = _ink.At(now);
         _glass.Present(foreground, _scale, _dy, _opacity);
         if (!_dismissed) _glass.CloseBadge(CloseAlpha * _opacity, _hovered && !Capture);
         if (_play && (exit || ms < StatusHud.FadeInMs))
@@ -490,13 +490,12 @@ internal sealed partial class Banner : Window
                 _afterExit["battery"] = message["battery"]?.DeepClone();
             return;
         }
-        double previousExit = ExitStart;
         if (type == "battery")
         {
             if (_last == null || _last.S("id") != message.S("id") || _last.S("kind") is "lowBattery" or "charged" or "connecting" or "connectionFailed" or "disconnected" or "moved") return;
             var prior = StatusHud.Describe(_last);
             _last["battery"] = message["battery"]?.DeepClone();
-            if (prior == StatusHud.Describe(_last) || _ready && _running && _motion.Elapsed.TotalMilliseconds >= ExitStart)
+            if (prior == StatusHud.Describe(_last))
                 return;
         }
         else if (type == "status")
@@ -519,8 +518,13 @@ internal sealed partial class Banner : Window
         string anchor = _position == "taskbar" ? corner : _position;
         var (x, y) = StatusHud.Position(anchor, area.OuterBounds, workArea, width, height, scale);
         _fromBottom = y > workArea.Y + workArea.Height / 2;
-        // Preserve the last actually presented pose during async rasterisation.
-        if (type == "status" && _ready) { StopClock(); _motion.Stop(); }
+        // Continue presentation during layout. Hold a nearly expired banner
+        // until its replacement is ready, so Finish cannot discard the new status.
+        if (type == "status" && _ready && _motion.Elapsed.TotalMilliseconds + StatusHud.FadeOutMs >= ExitStart)
+        {
+            StopClock();
+            _motion.Stop();
+        }
         // Lay out at the sampling resolution before rasterisation. Enlarging
         // a small bitmap afterwards cannot recover the original glyph edges.
         _root.Width = StatusHud.Width * 4;
@@ -553,8 +557,6 @@ internal sealed partial class Banner : Window
             }
             _animate = Capture ? _play : _settings.AnimationsEnabled;
             double previous = _motion.Elapsed.TotalMilliseconds;
-            bool settled = _ready && (_holdOnly || previous + _entryOffset >= StatusHud.FadeInMs) &&
-                previous < previousExit;
             if (!_ready || type == "status" || !_running)
             {
                 bool continueEntry = _ready && !_holdOnly && previous + _entryOffset < StatusHud.FadeInMs;
@@ -568,10 +570,14 @@ internal sealed partial class Banner : Window
             double time = _motion.Elapsed.TotalMilliseconds;
             double now = _contentClock.Elapsed.TotalMilliseconds;
             if (newSurface || _ink == null)
+            {
                 _ink = new InkTransition(ink, width, height);
+                if (content.Accessory == "gauge")
+                    _ink.UpdateContent(ink, InkPart.Accessory, now, _animate, true, content.Percent, light);
+            }
             else
-                _ink.Update(ink, _shown.Changes(content), now,
-                    _animate && settled && time + InkTransition.Duration <= ExitStart);
+                _ink.UpdateContent(ink, _shown.Changes(content), now, _animate,
+                    content.Accessory == "gauge", content.Percent, light);
             _shown = content;
             _glass.Actionable = content.Accessory == "return" && !Capture;
             bool leaving = _animate && time >= ExitStart;

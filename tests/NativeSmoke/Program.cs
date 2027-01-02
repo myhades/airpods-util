@@ -26,6 +26,36 @@ static async Task TestPlaybackAsync(CancellationToken ct)
         while (Volatile.Read(ref requests) == 0) await Task.Delay(1, ct);
     }
 
+    // Hold the real preparation write slot across the playback edge.
+    using (var release = new ManualResetEventSlim())
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var shared = new PlaybackEndpoints(_ => active, _ =>
+        {
+            Interlocked.Increment(ref requests);
+            entered.TrySetResult();
+            release.Wait(ct);
+            return 0;
+        });
+        async Task<bool> Prepare() => await shared.PrepareAsync(address, () => true) == 0;
+        var preparing = Prepare();
+        await entered.Task.WaitAsync(ct);
+        var playback = shared.EnsureAsync(address, false, ct, once: true, preparation: preparing);
+        release.Set();
+        if (!await preparing || playback.IsCompleted) throw new Exception("Accepted profiles are not render readiness");
+        active = true;
+        shared.Notify();
+        if (!await playback || requests != 1) throw new Exception("Playback did not share the preparation");
+        active = false;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var manual = shared.EnsureAsync(address, false, stop.Token, preparation: preparing);
+        stop.Cancel();
+        try { await manual; throw new Exception("Promoted wait ignored cancellation"); }
+        catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
+        if (requests != 1) throw new Exception("Manual promotion reissued an accepted preparation");
+        requests = 0;
+    }
+    Console.WriteLine("Passed in-flight preconnection promotion, single driver request and cancellation");
     var frame = StandbyOutput.StartFrameOf(10);
     await Task.Delay(20, ct);
     if (unchecked(StandbyOutput.StartFrameOf(10) - frame) < 1)
@@ -344,29 +374,43 @@ if (args is ["--routing"])
         input.Sample(35999, 0, true) != 7 || input.Sample(36000, 0, true) != 6 ||
         input.Sample(61000, 25000, true) != 2 || input.Sample(541000, 505000, true) != 1)
         throw new Exception("Input score baseline / critical interval / inactivity");
-    foreach (byte? scores in new byte?[] { null, 0, 0x11, 0x12, 0x21, 0x22, 0x16, 0x17, 0x81 })
+    foreach (var (localScore, stream, scores, expected) in new (byte, byte, byte?, bool)[] {
+        (6,4,0x06,true), (6,5,0x60,true), (6,4,0x11,false), (6,6,0x06,false),
+        (6,8,0x11,true), (6,8,0x12,true), (6,8,0x22,true), (6,8,0x26,true),
+        (6,8,0x66,false), (7,8,0x66,true), (7,8,0x67,false), (7,8,0x77,false),
+        (6,9,0x16,true), (6,9,0x26,false), (7,9,0x66,false), (7,10,0x16,false),
+        (2,8,0x11,false), (7,8,null,false), (7,8,0x06,false), (7,8,0xF1,false),
+        (6,8,0x18,false), (7,12,0x16,false) })
     {
-        var occupied = new AirPodsUtility.Host.Nearby.CaseCycle();
-        occupied.Linked();
-        object? Sight(byte stream, byte? value) => occupied.Observe(false, false, false, stream, true, true, value);
-        if (Sight(8, scores) != null) throw new Exception("Loss is not a request");
-        occupied.Activity(true);
-        if ((Sight(8, scores) != null) != (scores is 0x11 or 0x12 or 0x21) || Sight(8, scores) != null)
-            throw new Exception("Dual activity qualification");
-        Sight(9, scores);
-        if (occupied.Opportunity != null || Sight(8, 0x11) != null) throw new Exception("Playback revoked preparation");
+        byte? reversed = scores is byte v ? (byte)((v >> 4) | ((v & 15) << 4)) : null;
+        foreach (byte? pairScore in new[] { scores, reversed })
+        {
+            var occupied = new AirPodsUtility.Host.Nearby.CaseCycle();
+            object? Sight() => occupied.Observe(false, false, false, stream, true, localScore, pairScore);
+            if (Sight() != null || Sight() != null) throw new Exception("Startup is not a request");
+            occupied.Activity(true);
+            if ((Sight() != null) != expected || Sight() != null)
+                throw new Exception($"Qualification localScore={localScore}, stream={stream}, scores={pairScore:X2}");
+        }
     }
     var waiting = new AirPodsUtility.Host.Nearby.CaseCycle();
-    object? SamplePair(byte state, byte? scores) => waiting.Observe(false, false, false, state, true, true, scores);
-    SamplePair(8, 0x16);
-    waiting.Activity(true);
-    if (SamplePair(8, 0x16) != null || SamplePair(8, 0x12) == null)
-        throw new Exception("Incumbent became idle during user activity");
+    object? SamplePair(byte state, byte? scores, byte host = 6) =>
+        waiting.Observe(false, false, false, state, true, host, scores);
+    if (SamplePair(8, 0x66) != null || SamplePair(8, 0x26) == null || SamplePair(8, 0x62) != null)
+        throw new Exception("High should join once when a peer falls to Low");
+    SamplePair(8, null);
+    if (waiting.Opportunity != null || SamplePair(8, 0x26) != null)
+        throw new Exception("Uncertain report rearmed a previous request");
+    SamplePair(9, 0x26);
+    if (waiting.Opportunity != null || SamplePair(9, 0x16) == null)
+        throw new Exception("A2DP with an idle peer");
     waiting.Linked();
-    SamplePair(8, 0x12);
+    if (SamplePair(8, 0x12) != null || SamplePair(8, 0x66) != null || SamplePair(8, 0x16) != null)
+        throw new Exception("Eviction triggered immediate re-entry");
     waiting.Activity(true);
-    if (SamplePair(9, 0x12) != null || SamplePair(8, 0x12) != null)
-        throw new Exception("Remote playback cancels pending input");
+    if (SamplePair(8, 0x67, 7) != null || SamplePair(8, 0x66, 7) == null)
+        throw new Exception("Max should join after the other Max drops to High");
+    Console.WriteLine("Passed Smart Routing score pairs, playback, sustained input and eviction");
     waiting.Activity(true);
     waiting.LostSight();
     if (SamplePair(8, 0x12) != null) throw new Exception("Visibility gap retained user intent");
@@ -374,6 +418,31 @@ if (args is ["--routing"])
     SamplePair(8, 0x12);
     waiting.Activity(true);
     if (SamplePair(8, 0x12) != null) throw new Exception("Activity undid explicit disconnect");
+    waiting = new AirPodsUtility.Host.Nearby.CaseCycle();
+    if (SamplePair(4, 0x06) != null || SamplePair(4, 0x06) != null)
+        throw new Exception("Startup preconnected to occupied device");
+    waiting.LostSight();
+    if (waiting.Observe(false, false, false, 5, true, 6, 0x06, activeArrival: true) == null ||
+        SamplePair(5, 0x60) != null)
+        throw new Exception("Sustained High should join a newly arrived single source once");
+    var arrival = new AirPodsUtility.Host.Nearby.CaseCycle();
+    if (arrival.Observe(true, false, false, 0, activeArrival: true) == null ||
+        arrival.Observe(true, false, false, 0) != null)
+        throw new Exception("Fresh open arrival must prepare exactly once");
+    arrival.LostSight();
+    if (arrival.Observe(false, false, false, 0, worn: true, activeArrival: true) == null)
+        throw new Exception("New worn arrival missed");
+    foreach (byte? state in new byte?[] { null, 1, 4, 8, 12 })
+    {
+        arrival.LostSight();
+        if (arrival.Observe(true, false, false, state, worn: true, activeArrival: true) != null ||
+            (arrival.Observe(true, false, false, 0, worn: true) != null) != (state == 4))
+            throw new Exception("Only the departure of the sole other host may qualify independently");
+    }
+    arrival.ManualDisconnect();
+    arrival.LostSight();
+    if (arrival.Observe(true, false, false, 0, activeArrival: true) != null)
+        throw new Exception("Arrival undid explicit disconnect");
     var opening = new AirPodsUtility.Host.Nearby.CaseCycle();
     if (opening.Observe(true, false, false, 0) != null)
         throw new InvalidOperationException("Startup sighting triggered preparation");
@@ -397,13 +466,13 @@ if (args is ["--routing"])
     if (opening.Observe(true, true, true, 0) != null || opening.Observe(true, false, false, 0) != null)
         throw new InvalidOperationException("Drop after opening must not re-page");
     opening.Reset();
-    opening.Observe(true, false, false, 0, worn: true, active: false);
+    opening.Observe(true, false, false, 0, worn: true, host: 1);
     opening.Activity(true);
-    if (opening.Observe(true, false, false, 0, worn: true) == null ||
+    if (opening.Observe(true, false, false, 0, worn: true, host: 6) == null ||
         opening.Observe(true, false, false, 0, worn: true) != null)
         throw new InvalidOperationException("Host return should consume one fresh idle sighting");
     opening.Reset();
-    opening.Observe(true, false, false, 0, worn: true, active: false);
+    opening.Observe(true, false, false, 0, worn: true, host: 1);
     opening.Activity(true);
     if (opening.Observe(true, false, false, 8, worn: true) != null ||
         opening.Observe(true, false, false, 0, worn: true) != null)
@@ -422,9 +491,9 @@ if (args is ["--routing"])
         throw new InvalidOperationException("Local loss must not re-page");
     opening.ManualDisconnect();
     opening.Reset();
-    opening.Observe(true, false, false, 0, worn: true, active: false);
+    opening.Observe(true, false, false, 0, worn: true, host: 1);
     opening.Activity(true);
-    if (opening.Observe(true, false, false, 0, worn: true) != null)
+    if (opening.Observe(true, false, false, 0, worn: true, host: 6) != null)
         throw new InvalidOperationException("Resume undid manual disconnect");
     opening.Observe(false, true, false, 0);
     if (opening.Observe(true, true, false, 0) == null)
@@ -432,6 +501,8 @@ if (args is ["--routing"])
     var grace = new MediaReturnCycle(123);
     grace.Prepared();
     int retiring = grace.Retire();
+    if (!grace.CanPrepare(false, true) || grace.CanPrepare(true, true) || grace.CanPrepare(false, false))
+        throw new InvalidOperationException("Standby retirement confused a silent bud rejoin with ordinary preparation");
     if (!grace.CanFollowRender || !grace.BeginWatch() || grace.CanFollowRender)
         throw new InvalidOperationException("Volume owner lost during retirement or standby takeover");
     grace.Arm(retiring);
@@ -450,6 +521,11 @@ if (args is ["--routing"])
         await uncertain.WaitAsync(123, false, TimeSpan.Zero, deadline.Token))
         throw new InvalidOperationException("Failed snapshot was reported as unplugged");
     await TestPlaybackAsync(deadline.Token);
+    return;
+}
+if (args is ["--battery-arc"])
+{
+    BatteryArcChecks.Run();
     return;
 }
 if (args is ["--spatial", ..])
