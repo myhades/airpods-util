@@ -1,4 +1,5 @@
-name: Windows installer
+name: Release
+run-name: Release ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || 'validation' }}
 on:
   push:
     branches: [main]
@@ -65,13 +66,25 @@ jobs:
           $options = @{ FdkSource = "$PWD\.build\fdk" }
           if ($env:PRERELEASE) { $options.Prerelease = $env:PRERELEASE }
           ./installer/build.ps1 @options
-          $file = Get-Item dist/airpods-util-setup.exe
-          "$((Get-FileHash $file).Hash.ToLowerInvariant())  $($file.Name)" | Set-Content dist/sha256sums -Encoding ascii
+      - name: Verify notices and package codec sources
+        shell: pwsh
+        run: |
+          foreach ($name in 'CREDITS.md','PROVENANCE.txt','THIRD-PARTY-NOTICES.txt','FDK-AAC-NOTICE.txt','WindowsAppSDK-license.txt','WindowsAppSDK-NOTICE.txt') {
+            if ((Get-Content "licenses/$name" -Raw).Replace("`r`n","`n") -cne (Get-Content ".build/publish/licenses/$name" -Raw).Replace("`r`n","`n")) { throw "Notice mismatch for $name" }
+          }
+          git -C .build/fdk archive --format=zip --prefix=fdk-aac/ -o "$PWD/dist/fdk-aac-source.zip" HEAD
+          if ($LASTEXITCODE) { throw 'FDK source packaging failed' }
+          Copy-Item .build/native/src/dl/ffmpeg-7.1.5.tar.xz dist/
+          Get-Item dist/airpods-util-setup.exe,dist/fdk-aac-source.zip,dist/ffmpeg-7.1.5.tar.xz | ForEach-Object {
+            "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.Name)"
+          } | Set-Content dist/sha256sums -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
           name: windows-x64
           path: |
             dist/airpods-util-setup.exe
+            dist/fdk-aac-source.zip
+            dist/ffmpeg-7.1.5.tar.xz
             dist/sha256sums
           if-no-files-found: error
   release:
@@ -102,5 +115,5 @@ jobs:
           sha256sum --check sha256sums
           flag=--latest
           if [[ "$RELEASE_TAG" == *-* ]]; then flag=--prerelease; fi
-          gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --title "AirPods Utility ${RELEASE_TAG#v}" --notes-file "$RUNNER_TEMP/notes.md" "$flag" airpods-util-setup.exe sha256sums
+          gh release create "$RELEASE_TAG" --target "$GITHUB_SHA" --title "AirPods Utility ${RELEASE_TAG#v}" --notes-file "$RUNNER_TEMP/notes.md" "$flag" airpods-util-setup.exe fdk-aac-source.zip ffmpeg-7.1.5.tar.xz sha256sums
 

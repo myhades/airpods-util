@@ -30,7 +30,7 @@
     <Content Include="..\..\.build\native\bin\models\dpdfnet2_48khz_hr.onnx" Link="models\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\.build\native\bin\models\fevd_gtcrn_spec.onnx" Link="models\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\LICENSE" Link="LICENSE.txt" CopyToOutputDirectory="PreserveNewest" />
-    <Content Include="..\..\licenses\THIRD-PARTY-NOTICES.txt;..\..\licenses\CREDITS.md;..\..\licenses\PROVENANCE.txt" Link="licenses\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\licenses\THIRD-PARTY-NOTICES.txt;..\..\licenses\CREDITS.md;..\..\licenses\PROVENANCE.txt;..\..\licenses\WindowsAppSDK-*.txt" Link="licenses\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <EmbeddedResource Include="Ui/OverlayLabels.json" LogicalName="OverlayLabels.json" />
     <Content Include="Assets\locales\*.json" Link="locales\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
