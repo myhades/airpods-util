@@ -2,6 +2,10 @@
   "originalName": "日本語",
   "engName": "Japanese",
   "labels": {
+    "updates.automatic": "自動アップデート",
+    "updates.betaUpdates": "ベータ版アップデートを受け取る",
+    "switch.on": "オン",
+    "switch.off": "オフ",
     "updates.title": "アップデートを確認",
     "updates.off": "オフ",
     "updates.daily": "毎日",

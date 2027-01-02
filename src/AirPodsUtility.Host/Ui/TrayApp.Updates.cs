@@ -32,10 +32,15 @@ internal sealed partial class TrayApp
         _checkingUpdates = true;
         try
         {
-            _release = await AppRelease.Latest();
+            string channel;
+            do
+            {
+                channel = _prefs.UpdateChannel;
+                _release = await AppRelease.Latest(channel == "beta");
+            } while (!_exiting && channel != _prefs.UpdateChannel && (_manualCheck || _prefs.UpdateInterval != "off"));
             if (_exiting || (!_manualCheck && _prefs.UpdateInterval == "off")) return;
             SavePrefs(_prefs with { LastUpdateCheck = DateTimeOffset.UtcNow });
-            Log.Info("updates", _release?.Tag ?? "No newer stable release");
+            Log.Info("updates", $"Channel={channel}, result={_release?.Tag ?? "current"}");
             if (_manualCheck || _release != null)
             {
                 _updateStatus = _release == null ? "current" : "available";

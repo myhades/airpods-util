@@ -2,6 +2,10 @@
   "originalName": "Français (France)",
   "engName": "French (France)",
   "labels": {
+    "updates.automatic": "Mettre à jour automatiquement",
+    "updates.betaUpdates": "Recevoir les mises à jour bêta",
+    "switch.on": "Activé",
+    "switch.off": "Désactivé",
     "updates.title": "Rechercher des mises à jour",
     "updates.off": "Jamais",
     "updates.daily": "Chaque jour",

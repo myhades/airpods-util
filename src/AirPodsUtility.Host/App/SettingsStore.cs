@@ -88,6 +88,7 @@ public sealed record UiPrefs
     [JsonPropertyName("headless")] // Preserve the installed tray preference.
     public bool HideTray { get; init; }
     public string UpdateInterval { get; init; } = "weekly";
+    public string UpdateChannel { get; init; } = "stable";
     public DateTimeOffset LastUpdateCheck { get; init; }
     public string LogLevel { get; init; } = "info";
     public bool ExtraConnectionsDisabled { get; init; }

@@ -2,6 +2,10 @@
   "originalName": "简体中文",
   "engName": "Chinese (Simplified)",
   "labels": {
+    "updates.automatic": "自动更新",
+    "updates.betaUpdates": "接收 Beta 版更新",
+    "switch.on": "开",
+    "switch.off": "关",
     "updates.title": "检查更新",
     "updates.off": "关闭",
     "updates.daily": "每天",

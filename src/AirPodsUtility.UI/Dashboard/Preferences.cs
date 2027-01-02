@@ -108,12 +108,24 @@ public sealed partial class Dashboard
             {
                 Data["updateInterval"] = code;
                 Send(new { type = "updateInterval", code });
-            }, key => UpdateText(key), 134);
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(interval, UpdateText("title"));
+            }, UpdateText);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(interval, UpdateText("automatic"));
         var check = ActionButton(UpdateText("now"), () => Send(new { type = "checkUpdates" }));
         _checkButton = check;
         check.IsEnabled = !_checkingUpdates;
-        Setting(UpdateText("title"), Stack(true, 8, interval, check));
+        var updateHeader = SettingRow(UpdateText("title"), check);
+        updateHeader.Margin = new(0, 0, 34, 0);
+        updateHeader.Children[0].IsHitTestVisible = false;
+        var beta = Switch(Data.S("updateChannel") == "beta", enabled =>
+        {
+            string code = enabled ? "beta" : "stable";
+            Data["updateChannel"] = code;
+            Send(new { type = "updateChannel", code });
+        });
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(beta, UpdateText("betaUpdates"));
+        Expandable("updates", UpdateText("title"), updateHeader,
+            Stack(false, 0, SettingRow(UpdateText("automatic"), interval),
+                SettingRow(UpdateText("betaUpdates"), beta)), inset: 0);
         var folder = ActionButton(Icon("\uE8B7", 18), () => Send(new { type = "openLogs" }));
         folder.Width = 44;
         ToolTipService.SetToolTip(folder, T("Open log folder"));

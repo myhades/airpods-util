@@ -639,6 +639,9 @@ public sealed partial class Dashboard : Window
         AppendRow(label);
     }
 
+    private ToggleSwitch Switch(bool value, Action<bool> change) =>
+        CreateSwitch(value, change, Local("switch.on", "On"), Local("switch.off", "Off"));
+
     private void Setting(string title, FrameworkElement control, string? subtitle = null)
     {
         AppendRow(Card(SettingRow(title, control, subtitle), 0));

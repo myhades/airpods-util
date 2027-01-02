@@ -66,43 +66,36 @@ ja.SelectDirDesc=[name] のインストール先と追加のオプションを�
 
 [CustomMessages]
 en.StartAtSignIn=Start AirPods Utility when I sign in
-en.ConfirmInstall=Install AirPods Utility?
 en.BluetoothNotice=Bluetooth will disconnect briefly during installation. USB devices, including your keyboard and mouse, may also disconnect.%n%nIf you’re asked to restart your PC, Bluetooth will be available after the restart.
 en.AdapterWarning=This Bluetooth adapter isn’t supported. Use a USB Bluetooth adapter.
 en.RemovePreferences=Also remove your AirPods Utility settings?
 
 zhcn.StartAtSignIn=登录时启动 AirPods Utility
-zhcn.ConfirmInstall=要安装 AirPods Utility 吗？
 zhcn.BluetoothNotice=安装时，蓝牙连接会暂时中断。键盘、鼠标等 USB 设备也可能短暂断开。%n%n如果系统提示你重启电脑，蓝牙将在重启后恢复。
 zhcn.AdapterWarning=不支持当前蓝牙适配器。请使用 USB 蓝牙适配器。
 zhcn.RemovePreferences=同时移除 AirPods Utility 的设置吗？
 
 zhtw.StartAtSignIn=登入時啟動 AirPods Utility
-zhtw.ConfirmInstall=要安裝 AirPods Utility 嗎？
 zhtw.BluetoothNotice=安裝期間，藍牙連線會暫時中斷。鍵盤、滑鼠等 USB 裝置也可能短暫斷線。%n%n如果系統提示你重新啟動電腦，藍牙將在重新啟動後恢復。
 zhtw.AdapterWarning=不支援目前的藍牙配接器。請使用 USB 藍牙配接器。
 zhtw.RemovePreferences=要一併移除 AirPods Utility 的設定嗎？
 
 de.StartAtSignIn=AirPods Utility bei der Anmeldung starten
-de.ConfirmInstall=AirPods Utility installieren?
 de.BluetoothNotice=Während der Installation wird die Bluetooth-Verbindung kurz unterbrochen. Auch USB-Geräte wie Tastatur und Maus können kurzzeitig getrennt werden.%n%nFalls ein Neustart erforderlich ist, steht Bluetooth danach wieder zur Verfügung.
 de.AdapterWarning=Dieser Bluetooth-Adapter wird nicht unterstützt. Verwende einen USB-Bluetooth-Adapter.
 de.RemovePreferences=Auch die Einstellungen von AirPods Utility entfernen?
 
 es.StartAtSignIn=Abrir AirPods Utility al iniciar sesión
-es.ConfirmInstall=¿Quieres instalar AirPods Utility?
 es.BluetoothNotice=La conexión Bluetooth se interrumpirá brevemente durante la instalación. También podrían desconectarse los dispositivos USB, como el teclado y el ratón.%n%nSi se te pide que reinicies el PC, el Bluetooth volverá a estar disponible después del reinicio.
 es.AdapterWarning=Este adaptador Bluetooth no es compatible. Usa un adaptador Bluetooth USB.
 es.RemovePreferences=¿Quieres eliminar también los ajustes de AirPods Utility?
 
 fr.StartAtSignIn=Ouvrir AirPods Utility à l’ouverture de session
-fr.ConfirmInstall=Installer AirPods Utility ?
 fr.BluetoothNotice=La connexion Bluetooth sera brièvement interrompue pendant l’installation. Les périphériques USB, comme le clavier et la souris, pourront aussi se déconnecter.%n%nSi vous devez redémarrer votre PC, le Bluetooth sera de nouveau disponible après le redémarrage.
 fr.AdapterWarning=Cet adaptateur Bluetooth n’est pas pris en charge. Utilisez un adaptateur Bluetooth USB.
 fr.RemovePreferences=Supprimer aussi les réglages d’AirPods Utility ?
 
 ja.StartAtSignIn=サインイン時に AirPods Utility を起動する
-ja.ConfirmInstall=AirPods Utility をインストールしますか？
 ja.BluetoothNotice=インストール中は Bluetooth 接続が一時的に切断されます。キーボードやマウスなどの USB デバイスも一時的に切断される場合があります。%n%nコンピュータの再起動を求められた場合は、再起動後に Bluetooth を使用できます。
 ja.AdapterWarning=この Bluetooth アダプタはサポートされていません。USB Bluetooth アダプタを使用してください。
 ja.RemovePreferences=AirPods Utility の設定も削除しますか？

@@ -30,7 +30,7 @@ SetupIconFile=..\src\AirPodsUtility.Host\Assets\AirPodsUtility.ico
 WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
-; Restart Manager closes only the app and never restarts it (it would run elevated). The service keeps running
+; Keep Restart Manager as a fallback for the host only. The service keeps running
 ; through the copy (see MoveServiceFilesAside); stopped by Restart Manager, it would leave the adapter on WinUSB.
 CloseApplications=yes
 CloseApplicationsFilter=airpods-util.exe
@@ -198,6 +198,9 @@ begin
   Log(Format('Bluetooth adapter check: %d', [Result]));
 end;
 
+function InstallMessageBox(Owner: HWND; Text, Caption: String; Flags: Cardinal): Integer;
+  external 'MessageBoxW@user32.dll stdcall';
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 var
   Notice: String;
@@ -211,8 +214,8 @@ begin
   end;
   Notice := CustomMessage('BluetoothNotice');
   if UnsupportedAdapter then Notice := CustomMessage('AdapterWarning') + #13#10#13#10 + Notice;
-  Result := TaskDialogMsgBox(CustomMessage('ConfirmInstall'), Notice, mbConfirmation, MB_OKCANCEL, [
-    SetupMessage(msgButtonInstall), SetupMessage(msgButtonCancel)], 0) = IDOK;
+  Result := InstallMessageBox(WizardForm.Handle, Notice, WizardForm.Caption,
+    MB_OKCANCEL or $30 { MB_ICONWARNING }) = IDOK;
 end;
 
 // Before any file is copied: installs the .NET 10 Desktop Runtime and usbip-win2 when missing.
@@ -243,6 +246,9 @@ begin
   end;
   if (Result = '') and not UsbipInstalled then
     Result := InstallUsbip;
+  // Close the installed host before Restart Manager checks for files in use.
+  if (Result = '') and FileExists(ExpandConstant('{app}\airpods-util.exe')) then
+    StopAirPodsUtility;
 end;
 
 function IsAppUpdate: Boolean;
@@ -254,7 +260,6 @@ end;
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssInstall then begin
-    StopAirPodsUtility;
     if not MoveServiceFilesAside then
       StopService;
   end else if CurStep = ssPostInstall then begin

@@ -2,6 +2,10 @@
   "originalName": "繁體中文（台灣）",
   "engName": "Chinese (Traditional, Taiwan)",
   "labels": {
+    "updates.automatic": "自動更新",
+    "updates.betaUpdates": "接收 Beta 版更新",
+    "switch.on": "開",
+    "switch.off": "關",
     "updates.title": "檢查更新",
     "updates.off": "關閉",
     "updates.daily": "每天",

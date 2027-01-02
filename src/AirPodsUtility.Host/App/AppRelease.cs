@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Net;
 using System.Net.Http;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -17,19 +16,46 @@ internal sealed record AppRelease(string Tag, long Bytes, string Digest)
         DefaultRequestHeaders = { { "User-Agent", "AirPods-Utility" } }
     };
 
-    internal static async Task<AppRelease?> Latest()
+    // Compare the numeric version first, then beta.N < rc.N < stable.
+    private static (Version Number, int Stage, int Sequence)? ParseTag(string? tag)
     {
-        using var response = await Client.GetAsync($"https://api.github.com/repos/{Repository}/releases/latest");
-        if (response.StatusCode == HttpStatusCode.NotFound) return null;
-        response.EnsureSuccessStatusCode();
-        using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync());
-        var root = json.RootElement;
-        string tag = root.GetProperty("tag_name").GetString() ?? "";
-        if (!tag.StartsWith('v') || !Version.TryParse(tag.AsSpan(1), out var version) ||
-            version.Build < 0 || version.Revision >= 0 || tag != $"v{version}") throw new InvalidDataException("Invalid stable version");
+        if (tag == null || !tag.StartsWith('v')) return null;
+        string[] fields = tag[1..].Split('-', 2);
+        if (!Version.TryParse(fields[0], out var version) || version.Build < 0 ||
+            version.Revision >= 0 || version.ToString() != fields[0]) return null;
+        if (fields.Length == 1) return (version, 2, 0);
+        var suffix = System.Text.RegularExpressions.Regex.Match(fields[1], @"\A(beta|rc)\.([1-9][0-9]{0,5})\z");
+        if (!suffix.Success) return null;
+        return (version, suffix.Groups[1].Value == "rc" ? 1 : 0,
+            int.Parse(suffix.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    internal static async Task<AppRelease?> Latest(bool includeBeta)
+    {
         string current = typeof(AppRelease).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
-        var installed = Version.Parse(current.Split('-')[0]);
-        if (version < installed || (version == installed && !current.Contains('-'))) return null;
+        var best = ParseTag("v" + current) ?? throw new InvalidDataException("Invalid installed version");
+        AppRelease? candidate = null;
+        const int pageSize = 30;
+        for (int page = 1; ; page++)
+        {
+            using var response = await Client.GetAsync($"https://api.github.com/repos/{Repository}/releases?per_page={pageSize}&page={page}");
+            response.EnsureSuccessStatusCode();
+            using var json = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync());
+            foreach (var release in json.RootElement.EnumerateArray())
+            {
+                if (release.GetProperty("draft").GetBoolean()) continue;
+                string tag = release.GetProperty("tag_name").GetString() ?? "";
+                if (ParseTag(tag) is not { } parsed || parsed.CompareTo(best) <= 0) continue;
+                if (!includeBeta && (parsed.Stage != 2 || release.GetProperty("prerelease").GetBoolean())) continue;
+                best = parsed;
+                candidate = InstallerAsset(release, tag);
+            }
+            if (json.RootElement.GetArrayLength() < pageSize) return candidate;
+        }
+    }
+
+    private static AppRelease InstallerAsset(JsonElement root, string tag)
+    {
         foreach (var asset in root.GetProperty("assets").EnumerateArray())
         {
             if (asset.GetProperty("name").GetString() != Installer) continue;

@@ -2,6 +2,10 @@
   "originalName": "Español (España)",
   "engName": "Spanish (Spain)",
   "labels": {
+    "updates.automatic": "Actualizar automáticamente",
+    "updates.betaUpdates": "Recibir actualizaciones beta",
+    "switch.on": "Activado",
+    "switch.off": "Desactivado",
     "updates.title": "Buscar actualizaciones",
     "updates.off": "No",
     "updates.daily": "Cada día",

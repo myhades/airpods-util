@@ -100,13 +100,34 @@ internal static class Elements
 
     internal static FontIcon Icon(string glyph, double size = 16) => new() { Glyph = glyph, FontSize = size };
 
-    internal static ToggleSwitch Switch(bool value, Action<bool> change)
+    // Keep the native drag direction, animations and full-width hit area.
+    // The WinUI template has two auto columns separated by a fixed gap.
+    private static void AlignSwitch(object sender, RoutedEventArgs args)
+    {
+        if (sender is not ToggleSwitch toggle || VisualTreeHelper.GetChildrenCount(toggle) == 0 ||
+            VisualTreeHelper.GetChild(toggle, 0) is not FrameworkElement root ||
+            root.FindName("OnContentPresenter") is not FrameworkElement on ||
+            root.FindName("OffContentPresenter") is not FrameworkElement off ||
+            root.FindName("OuterBorder") is not FrameworkElement track ||
+            root.FindName("SwitchKnobBounds") is not FrameworkElement bounds ||
+            root.FindName("SwitchKnob") is not FrameworkElement knob) return;
+
+        Grid.SetColumn(on, 0);
+        Grid.SetColumn(off, 0);
+        Grid.SetColumn(track, 2);
+        Grid.SetColumn(bounds, 2);
+        Grid.SetColumn(knob, 2);
+    }
+
+    internal static ToggleSwitch CreateSwitch(bool value, Action<bool> change, string on, string off)
     {
         var toggle = new ToggleSwitch
         {
-            IsOn = value, MinWidth = 0, Width = 40, Height = 32, MinHeight = 32,
-            OnContent = null, OffContent = null, Padding = new(0), VerticalAlignment = VerticalAlignment.Center
+            IsOn = value, MinWidth = 0, MinHeight = 32,
+            OnContent = on, OffContent = off, HorizontalContentAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
         };
+        toggle.Loaded += AlignSwitch;
         toggle.Tag = change;
         toggle.Toggled += SwitchChanged;
         return toggle;
@@ -121,6 +142,8 @@ internal static class Elements
     {
         target.Toggled -= SwitchChanged;
         target.Tag = source.Tag;
+        if (!Equals(target.OnContent, source.OnContent)) target.OnContent = source.OnContent;
+        if (!Equals(target.OffContent, source.OffContent)) target.OffContent = source.OffContent;
         target.IsEnabled = source.IsEnabled;
         if (target.IsOn != source.IsOn) target.IsOn = source.IsOn;
         target.Toggled += SwitchChanged;

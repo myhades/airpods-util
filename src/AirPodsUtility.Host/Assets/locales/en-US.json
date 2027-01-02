@@ -2,6 +2,10 @@
   "originalName": "English (US)",
   "engName": "English (US)",
   "labels": {
+    "updates.automatic": "Update Automatically",
+    "updates.betaUpdates": "Get Beta Updates",
+    "switch.on": "On",
+    "switch.off": "Off",
     "updates.title": "Check for Updates",
     "updates.off": "Off",
     "updates.daily": "Daily",

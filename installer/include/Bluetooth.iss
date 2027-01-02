@@ -84,7 +84,7 @@ begin
   end;
 end;
 
-// Ends airpods-util.exe from this install folder if Restart Manager did not close it.
+// Only stop the host from this installation. Its UI processes exit when their pipes close.
 procedure StopAirPodsUtility;
 var
   Code: Integer;

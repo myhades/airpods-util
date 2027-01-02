@@ -2,6 +2,10 @@
   "originalName": "Deutsch",
   "engName": "German",
   "labels": {
+    "updates.automatic": "Automatisch aktualisieren",
+    "updates.betaUpdates": "Beta-Updates erhalten",
+    "switch.on": "Ein",
+    "switch.off": "Aus",
     "updates.title": "Nach Updates suchen",
     "updates.off": "Aus",
     "updates.daily": "Täglich",
