@@ -354,6 +354,15 @@ public:
     // Signed source angles in radians. Fit each axis independently and
     // bound compound rotations to the measured angular envelope.
     void direction(float yaw,float pitch) noexcept {
+        // Prediction can cross +/-pi before the next sensor sample. Outside
+        // the measured field, let the lateral cue fall back to zero behind
+        // the head. Preserve all frontal measurements; no rear HRTF was fitted.
+        constexpr float side = 81.f * 3.14159265f / 180.f;
+        if (std::abs(yaw) > side) {
+            float wrapped = std::remainder(yaw, 2.f * 3.14159265f);
+            float rear = std::max(0.f, 3.14159265f - std::abs(wrapped));
+            yaw = std::copysign(std::min(side, rear), wrapped);
+        }
         if (yaw==lastYaw && pitch==lastPitch) return;
         lastYaw=yaw; lastPitch=pitch;
         moving=yaw!=0 || pitch!=0;

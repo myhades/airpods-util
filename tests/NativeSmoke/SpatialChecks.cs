@@ -36,6 +36,21 @@ internal static class SpatialChecks
             Check(Math.Abs(HeadTracking.SourceElevation(forward, delta) + nod) < .02f, "nod reverses source elevation");
         }
         Check(HeadTracking.SourceElevation(forward, Quaternion.CreateFromAxisAngle(Vector3.UnitZ, 1)) == 0, "yaw has no elevation");
+        foreach (bool turning in new[] { false, true })
+        {
+            ListeningReference reference = new();
+            reference.Reset(Quaternion.Identity, 0);
+            for (ulong i=1; i<=1100; ++i)
+            {
+                float t = i*.01f;
+                float heading = turning ? t*.08f : .65f;
+                var pose = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, heading + .07f*MathF.Sin(t*11))
+                    * Quaternion.CreateFromAxisAngle(Vector3.UnitX,.04f*MathF.Cos(t*11));
+                reference.Update(i%2==0 ? pose : -pose, i*10000, 10000);
+            }
+            var expected = Quaternion.CreateFromAxisAngle(Vector3.UnitZ,turning ? 0 : .65f);
+            Check(Math.Abs(Quaternion.Dot(reference.Center, expected)) > .9998f, "Walking reference or ongoing turn");
+        }
         HeadTracking fixedMode = new(_ => throw new InvalidOperationException("unexpected request"));
         await fixedMode.Update(true,true,true,false,mode:"fixed");
         await fixedMode.Update(true,true,true,false,mode:"off");

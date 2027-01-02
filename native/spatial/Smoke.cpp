@@ -114,6 +114,23 @@ int wmain(int argc, wchar_t** argv) {
         }
         printf("center crossing peak DC step %.7f at %u Hz\n",maxStep,rate);
         assert(maxStep<.001f);
+        for (float tilt : {0.f, .12f}) for (float sign : {-1.f,1.f}) {
+            maxStep=0;
+            for(int block=-50;block<=50;++block) {
+                float raw=sign*(3.14159265f+float(block)*.015f);
+                // Alternate sensor wrapping and prediction past pi.
+                rotating.direction(block%2 ? std::remainder(raw,6.2831853f) : raw,tilt);
+                for(unsigned frame=0;frame<rate/100;++frame) {
+                    float l,r;
+                    rotating.sample(.5f,.5f,l,r);
+                    if(std::abs(block)<=5)
+                        maxStep=std::max({maxStep,std::abs(l-lastLeft),std::abs(r-lastRight)});
+                    lastLeft=l; lastRight=r;
+                }
+            }
+            printf("rear crossing peak DC step %.7f at %u Hz\n",maxStep,rate);
+            assert(maxStep<.001f);
+        }
         assert(rate == 48000 || rate == 44100);
         WAVEFORMATEX fmt{WAVE_FORMAT_IEEE_FLOAT,2,rate,rate*8,8,32,0};
         auto wave = mix && rate==mix->nSamplesPerSec ? mix : &fmt;
