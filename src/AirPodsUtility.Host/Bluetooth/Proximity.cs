@@ -42,7 +42,7 @@ internal static class Proximity
         public bool BothWorn => PrimaryLocation == 1 && SecondaryLocation == 1;
     }
 
-    public static bool HasRoleLocations(ReadOnlySpan<byte> data) => ModelId(data) is 0x2014 or 0x2024 or 0x2027;
+    public static bool HasRoleLocations(ReadOnlySpan<byte> data) => Models.FromProximityId(ModelId(data))?.RoleLocations == true;
 
     public static bool IsBudInCase(ReadOnlySpan<byte> data) => HasRoleLocations(data)
         ? new BudStatus(data[5]).InCase : (data[5] & 0x54) != 0;
@@ -94,9 +94,9 @@ internal static class Proximity
         Span<byte> plain = stackalloc byte[16];
         encKey.DecryptEcb(data[11..], plain, PaddingMode.None);
 
-        // The observed Pro 3 advertisements repeat source count and audio
+        // Supported Smart Routing advertisements repeat source count and audio
         // state in the low nibble. A disagreement is never permission to page.
-        streamState = !single && ModelId(data) == 0x2027 && ((plain[0] ^ data[10]) & 15) == 0
+        streamState = !single && Models.FromProximityId(ModelId(data))?.SmartRouting == true && ((plain[0] ^ data[10]) & 15) == 0
             ? (byte)(plain[0] & 15) : null;
 
         hostScores = streamState is not null ? plain[10] : null;

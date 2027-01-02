@@ -44,7 +44,7 @@ public sealed record HostSettings
     {
         try
         {
-            var target = Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\AirPodsUtility", "DidTrial", null) as string;
+            var target = Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\AirPodsUtility", $"Routing-{address:X12}", null) as string;
             if (address != 0 && target?.Split(':') is [string mode, string peer] &&
                 mode is "Apple" or "Observe" && string.Equals(peer, $"{address:X12}", StringComparison.OrdinalIgnoreCase))
                 return mode;
@@ -53,7 +53,6 @@ public sealed record HostSettings
         return null;
     }
 
-    // Only the opt-in A3065 endpoint has a spatial processor installed.
     public string SpatialMode { get; init; } = "headTracked";
     /// <summary>Low mic latency: the AirPods mic (or HD voice link) streams all the time.</summary>
     public bool LowLatencyMic { get; init; }
@@ -549,7 +548,7 @@ public sealed class SettingsStore
     private static HostSettings Normalize(ulong address, HostSettings settings)
     {
         if (settings.SpatialMode is not ("fixed" or "headTracked" or "off"))
-            settings = settings with { SpatialMode = "headTracked" };
+            settings = settings with { SpatialMode = HostSettings.Default.SpatialMode };
         if (settings.DuckPercent == 0)
         {
             settings = settings with { DuckPercent = HostSettings.DefaultDuckPercent };

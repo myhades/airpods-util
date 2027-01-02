@@ -75,18 +75,23 @@ public sealed class AapSession : IAsyncDisposable
     private Task<SessionEnd> _readLoop = Task.FromResult(SessionEnd.Closed);
     private int _streamSequence;
     private byte NextSequence() => unchecked((byte)Interlocked.Increment(ref _streamSequence));
-    private HeadTracking? _tracking;
+    private readonly Lock _binding = new();
+    private bool _closing;
+    private volatile HeadTracking? _tracking;
     private SpatialEndpoint? _endpoint;
     private volatile bool _endpointAudible;
     internal bool EndpointAudible => _endpointAudible;
 
     internal void RefreshTracking()
     {
-        if (_tracking == null) return;
+        var tracking = _tracking;
+        if (tracking == null) return;
+        var model = Models.FromModelNumber(State.ModelNumber);
+        string mode = _settings.Get(Address).SpatialMode;
         // Never feed local mixer activity into routing or claim remote audio.
         bool audible = WindowsPlaying || (!DualHost && _endpointAudible && !Handoff.RemotePlaying);
-        _ = _tracking.Update(State.ModelNumber == "A3065", State.Status == SessionStatus.Ready,
-            audible, CallAudio, mode: _endpoint == null ? "headTracked" : _settings.Get(Address).SpatialMode);
+        _ = tracking.Update(model?.Spatial == true && (mode != "headTracked" || model.Motion),
+            State.Status == SessionStatus.Ready, audible, CallAudio, mode: mode);
     }
     // Reported capability set last queued for settings (read loop and initialization).
     private DeviceCapabilities _savedReported;
@@ -131,9 +136,37 @@ public sealed class AapSession : IAsyncDisposable
         State.SetSetting(Aap.EarDetectionId, Aap.Bool(settings.GetEarDetection(address)));
         State.SetSetting(Aap.MicSideId, (byte)settings.GetMicSide(address));
         State.SetSetting(Aap.AllowOffId, Aap.Bool(settings.GetAllowOff(address)));
-        _endpoint = SpatialEndpoint.Open(address);
-        if (_endpoint != null)
-            _tracking = new(start => WriteAsync(Aap.MotionStream(NextSequence(), start)), _endpoint);
+    }
+
+    // Audio endpoints can appear after the AAP handshake or move to another pair.
+    internal void RefreshBinding()
+    {
+        lock (_binding)
+        {
+            if (_closing || State.Status != SessionStatus.Ready) return;
+            if (_endpoint != null && !SpatialEndpoint.Installed(Address))
+            {
+                var old = _tracking;
+                _tracking = null;
+                _ = old?.Update(false, false, false, false, close: true);
+                _endpoint.Dispose();
+                _endpoint = null;
+                _endpointAudible = false;
+            }
+            if (_endpoint == null && (_endpoint = SpatialEndpoint.Open(Address)) != null)
+            {
+                _tracking = new(start => WriteAsync(Aap.MotionStream(NextSequence(), start)), _endpoint);
+                _endpoint.Watch(active =>
+                {
+                    _endpointAudible = active;
+                    Log.Debug("motion", $"endpoint audible={active} source={WindowsPlaying} dual={DualHost} remote={Handoff.RemotePlaying}");
+                    RefreshTracking();
+                });
+            }
+            RefreshTracking();
+            var model = Models.FromModelNumber(State.ModelNumber);
+            Log.Info("features", $"model={model?.Name ?? "unknown"} number={State.ModelNumber} routing={HostSettings.SeamlessMode(Address) ?? "unavailable"} endpoint={_endpoint != null} spatial={model?.Spatial} motion={model?.Motion} eld={model?.Eld} bridge={SpatialEndpoint.Installed(Address, eld: true)}");
+        }
     }
 
     public ulong Address { get; }
@@ -570,6 +603,7 @@ public sealed class AapSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        lock (_binding) _closing = true;
         Log.Info("aap", $"close session {Mac.Format(Address)}");
         try
         {
@@ -907,18 +941,9 @@ public sealed class AapSession : IAsyncDisposable
                 await CloseWithoutInitialReportAsync(ct).ConfigureAwait(false);
                 return;
             }
-            // A new pairing may have published its A2DP endpoint during the handshake.
-            if (_tracking == null && (_endpoint = SpatialEndpoint.Open(Address)) != null)
-                _tracking = new(start => WriteAsync(Aap.MotionStream(NextSequence(), start)), _endpoint);
             SetStatus(SessionStatus.Ready);
             await ConfigureRoutingAsync().ConfigureAwait(false);
-            _endpoint?.Watch(active =>
-            {
-                _endpointAudible = active;
-                Log.Info("motion", $"endpoint audible={active} source={WindowsPlaying} dual={DualHost} remote={Handoff.RemotePlaying} mode={_settings.Get(Address).SpatialMode} model={State.ModelNumber} call={CallAudio}");
-                RefreshTracking();
-            });
-            RefreshTracking();
+            RefreshBinding();
             Routing.PublishPresence();
             _ = FinishInitialReportAsync(firstSetting.Task, ct);
             if (_resumeHeartRate)

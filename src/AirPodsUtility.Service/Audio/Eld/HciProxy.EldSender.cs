@@ -50,8 +50,17 @@ internal sealed partial class HciProxy
                 t.Generation++;
                 t.Enabled=false;
                 t.Mode = EldOutput.Target(link.Address);
-                if (t.Mode == 0 || !single || t.Sink == 0 || _aclMaxLength < 341 || _aclBuffers < 3 ||
-                   d.Length!=18 || !d[4..].SequenceEqual(Convert.FromHexString("01000708000280008483E8000800"))) return false;
+                if (t.Mode == 0) return false;
+                string? reason = !single ? "fragmented configuration" :
+                    t.Sink == 0 ? "compatible AAC-ELD sink not confirmed" :
+                    _aclMaxLength < 341 || _aclBuffers < 3 ? "controller packet capacity" :
+                    d.Length != 18 || !d[4..].SequenceEqual(Convert.FromHexString("01000708000280008483E8000800"))
+                        ? "unsupported Windows audio configuration" : null;
+                if (reason != null)
+                {
+                    Log.Info("eld", $"Keeping Windows audio: {reason}");
+                    return false;
+                }
                 var config=Convert.FromHexString("000300000100071000FF4C0000000180008000840083E8000800");
                 config[0]=d[0]; config[2]=t.Sink; config[3]=d[3];
                 t.Original=d[2]; t.Enabled=true;

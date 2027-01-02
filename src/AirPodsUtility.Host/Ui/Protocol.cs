@@ -303,7 +303,10 @@ internal sealed class MessageWriter
         w.WriteString("number", d.ModelNumber);
         w.WriteBoolean("stemActions", Aap.SupportsHold(d.ModelNumber));
         w.WriteString("audioLatency", SpatialEndpoint.Latency(d.Address));
-        w.WriteBoolean("spatial", d.ModelNumber == "A3065" && SpatialEndpoint.Installed(d.Address));
+        bool bound = SpatialEndpoint.Installed(d.Address);
+        w.WriteBoolean("spatial", model.Spatial && bound);
+        w.WriteBoolean("headTracking", model.Motion && bound);
+        w.WriteBoolean("lowLatencyAudio", model.Eld && bound && SpatialEndpoint.Installed(d.Address, eld: true));
         w.WriteString("art", model.Art);
         WriteCaps(w, d.Capabilities, d.ModelNumber);
         w.WriteString("conn", conn);

@@ -44,6 +44,7 @@ internal sealed class EndpointEffects(RegistryKey root)
         {
             if (config == null) return;
             Detach(config);
+            config.DeleteValue("EldPair", false);
             foreach (var name in config.GetValueNames())
                 if (name.StartsWith("Latency-", StringComparison.Ordinal) && name.Length == 20 &&
                     name.AsSpan(8).IndexOfAnyExcept("0123456789ABCDEF") < 0) config.DeleteValue(name);
@@ -54,15 +55,22 @@ internal sealed class EndpointEffects(RegistryKey root)
 
     internal string? BoundEndpoint { get; private set; }
 
-    public string? Bind()
+    internal const string Preferences = @"SOFTWARE\AirPodsUtility";
+    internal bool EldSupported { get; private set; }
+    internal string Status { get; private set; } = "unbound";
+
+    public string? Bind(bool effectsAvailable = true)
     {
         BoundEndpoint = null;
+        EldSupported = false;
+        Status = "no supported render endpoint";
         using var endpoints = root.OpenSubKey(Render);
         if (endpoints == null) return null;
         using var config = root.CreateSubKey(Config);
         var previous = config.GetValue("Endpoint") as string;
         var pair = config.GetValue("Pair") as string;
-        var choices = new List<(string Endpoint, string Pair)>();
+        using var preferences = root.CreateSubKey(Preferences);
+        var choices = new List<(string Endpoint, string Pair, bool Active, bool Eld)>();
         foreach (string name in endpoints.GetSubKeyNames())
         {
             if (!Guid.TryParseExact(name, "B", out _)) continue;
@@ -70,12 +78,36 @@ internal sealed class EndpointEffects(RegistryKey root)
             if (device?.GetValue("DeviceState") is not (1 or 8)) continue;
             using var properties = device.OpenSubKey("Properties");
             if (properties?.GetValue(Function) is not string path ||
-                !path.Contains(@"_PID&2027\", StringComparison.OrdinalIgnoreCase) || path.Length < 23 ||
+                path.Length < 23 ||
                 !ulong.TryParse(path.AsSpan(path.Length - 22, 12), NumberStyles.HexNumber, null, out var address) ||
-                RenderRepair.Match(address, path) == null) continue;
-            choices.Add((name, $"{address:X12}"));
+                RenderRepair.Match(address, path, null, out var model) == null || model == null) continue;
+
+            // Enrol only validated Apple A2DP peers. Neither a client-supplied
+            // address nor a matching display name can register a new peer.
+            string setting = $"Routing-{address:X12}";
+            if (model.SmartRouting && preferences.GetValue(setting) == null)
+            {
+                // Import a prior opt-in only once, and only for the same validated pair.
+                string mode = preferences.GetValue("DidTrial") as string == $"Apple:{address:X12}" ? "Apple" : "Observe";
+                preferences.SetValue(setting, $"{mode}:{address:X12}");
+            }
+            if (model.Spatial || model.Eld)
+                choices.Add((name, $"{address:X12}", device.GetValue("DeviceState") is 1, model.Eld));
         }
-        if (choices.Count > 1) choices.RemoveAll(c => c.Pair != pair);
+        if (!effectsAvailable)
+        {
+            Status = "processor unavailable";
+            if (previous != null || pair != null) Detach(config);
+            return null;
+        }
+        // The shared renderer serves one pair. Prefer a single active pair
+        // over unplugged endpoints, never guess between duplicate nodes.
+        if (choices.Any(c => c.Active)) choices.RemoveAll(c => !c.Active);
+        if (choices.Count > 1)
+        {
+            Status = "ambiguous render endpoints";
+            if (choices.Any(c => c.Pair == pair)) choices.RemoveAll(c => c.Pair != pair);
+        }
         if (choices.Count != 1)
         {
             if (previous != null || pair != null) Detach(config);
@@ -83,13 +115,24 @@ internal sealed class EndpointEffects(RegistryKey root)
         }
         var target = choices[0];
         if (previous != target.Endpoint || pair != target.Pair) Detach(config);
-        using var key = Open(target.Endpoint);
+        // Fresh A2DP endpoints may not have an FxProperties subkey yet.
+        // Never create a render node if it disappeared during enumeration.
+        using var key = Open(target.Endpoint) ?? CreateFx();
+
+        RegistryKey? CreateFx()
+        {
+            using var node = endpoints.OpenSubKey(target.Endpoint, writable: true);
+            return node?.CreateSubKey("FxProperties");
+        }
         if (key == null || key.GetValue(Chain) != null ||
             (key.GetValue(Effect) != null && !Ours(key)) || (key.GetValue(Modes) != null && !Standard(key)))
         {
+            Status = key == null ? "missing FxProperties" : "existing device effect";
             if (previous == target.Endpoint) Detach(config);
             return null;
         }
+        Status = "bound";
+        EldSupported = target.Eld;
         if (previous == target.Endpoint && pair == target.Pair && Ours(key) && Standard(key))
         {
             BoundEndpoint = target.Endpoint;

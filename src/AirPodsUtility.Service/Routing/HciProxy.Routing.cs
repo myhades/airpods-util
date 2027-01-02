@@ -78,7 +78,7 @@ internal sealed partial class HciProxy
                 SendL2capLocked(link, ch.RemoteCid, priority);
             }
             bool wasOwner = link.Routing?.OwnsAudio == true;
-            bool rebound = link.Routes.Bind(hosts, link.Did?.MacLabel == true, now, _localAddress);
+            bool rebound = link.Routes.Bind(hosts, false, now, _localAddress);
             bool ownerNow = link.Routing?.OwnsAudio == true;
             if (rebound || wasOwner != ownerNow) ch.SendDualHost(peer, ownerNow);
             if (!rebound) return;

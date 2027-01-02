@@ -4,15 +4,13 @@ using Microsoft.Win32;
 
 namespace AirPodsUtility.Service;
 
-// Opt-in, one classic peer. The selector survives re-pairing (when Windows has no
+// Per-device opt-in. The selector survives re-pairing (when Windows has no
 // cached remote services yet). Never change the local SDP database or the radio.
 internal sealed class DeviceIdentity
 {
     private readonly bool _apple;
     // A standby host must keep its service-level connection even without SCO audio.
     internal bool KeepHandsFreeControl => _apple;
-    // A/B tests only on this selected pair. No changes to the adapter's Bluetooth name.
-    internal bool MacLabel { get; private set; }
     private readonly Action<string> _trace;
     private ushort _remote, _local, _transaction;
     private byte _id, _expected;
@@ -39,7 +37,7 @@ internal sealed class DeviceIdentity
         try
         {
             using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\AirPodsUtility");
-            return ProtectStartup(address, key?.GetValue("DidTrial") as string, key?.GetValue($"StartupGuard-{address:X12}"));
+            return ProtectStartup(address, key?.GetValue($"Routing-{address:X12}") as string, key?.GetValue($"StartupGuard-{address:X12}"));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
@@ -52,7 +50,7 @@ internal sealed class DeviceIdentity
         try
         {
             using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\AirPodsUtility", writable: true);
-            if (key == null || Select(address, key.GetValue("DidTrial") as string, static _ => { }) is not { KeepHandsFreeControl: false }) return false;
+            if (key == null || Select(address, key.GetValue($"Routing-{address:X12}") as string, static _ => { }) is not { KeepHandsFreeControl: false }) return false;
             string name = $"StartupGuard-{address:X12}";
             key.SetValue(name, enabled ? 1 : 0, RegistryValueKind.DWord);
             return key.GetValue(name) is int stored && stored == (enabled ? 1 : 0);
@@ -69,11 +67,11 @@ internal sealed class DeviceIdentity
         {
             using var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\AirPodsUtility", writable: true);
             if (key == null) return false;
-            var current = key.GetValue("DidTrial") as string;
+            var current = key.GetValue($"Routing-{address:X12}") as string;
             var desired = ModeFor(address, current, enabled);
             if (desired == null) return false;
-            if (desired != current) key.SetValue("DidTrial", desired, RegistryValueKind.String);
-            return key.GetValue("DidTrial") as string == desired;
+            if (desired != current) key.SetValue($"Routing-{address:X12}", desired, RegistryValueKind.String);
+            return key.GetValue($"Routing-{address:X12}") as string == desired;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
@@ -85,14 +83,8 @@ internal sealed class DeviceIdentity
     {
         try
         {
-            var value = Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\AirPodsUtility", "DidTrial", null) as string;
-            var identity = Select(address, value, trace);
-            if (identity?.KeepHandsFreeControl == true)
-            {
-                const string key = @"HKEY_LOCAL_MACHINE\SOFTWARE\AirPodsUtility";
-                identity.MacLabel = Registry.GetValue(key, "RoutingLabel", null) is "Mac";
-            }
-            return identity;
+            var value = Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\AirPodsUtility", $"Routing-{address:X12}", null) as string;
+            return Select(address, value, trace);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {

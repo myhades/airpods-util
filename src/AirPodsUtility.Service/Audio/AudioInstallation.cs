@@ -15,7 +15,18 @@ internal static class AudioInstallation
     static extern int RegNotifyChangeKeyValue(SafeRegistryHandle key, bool subtree, uint filter,
         SafeWaitHandle signal, bool asynchronous);
 
+    static bool _effectsAvailable;
+
     public static void Start()
+    {
+        _effectsAvailable = PrepareProcessor();
+        Stopping.Reset();
+        Update(new EndpointEffects(Registry.LocalMachine));
+        _worker = new Thread(Watch) { IsBackground = true, Name = "Audio endpoint registration" };
+        _worker.Start();
+    }
+
+    static bool PrepareProcessor()
     {
         try
         {
@@ -25,7 +36,7 @@ internal static class AudioInstallation
                 !string.Equals(Path.GetDirectoryName(image), folder, StringComparison.OrdinalIgnoreCase))
             {
                 Log.Warn("audio", "Endpoint effect registration missing or points outside the installation");
-                return;
+                return false;
             }
 
             // Only the data file is writable. Never grant write access to
@@ -34,34 +45,42 @@ internal static class AudioInstallation
             if (page.Length != 96 || (page.Attributes & FileAttributes.ReparsePoint) != 0)
             {
                 Log.Warn("audio", "Invalid spatial audio state file");
-                return;
+                return false;
             }
             var acl = page.GetAccessControl();
             foreach (string sid in new[] { "S-1-5-32-545", "S-1-5-19", "S-1-5-20", "S-1-5-80-0" })
                 acl.SetAccessRule(new FileSystemAccessRule(new SecurityIdentifier(sid),
                     FileSystemRights.Read | FileSystemRights.Write, AccessControlType.Allow));
             page.SetAccessControl(acl);
-            // Bind an existing endpoint before the radio starts negotiating AVDTP.
-            Update(new EndpointEffects(Registry.LocalMachine));
-            Stopping.Reset();
-            _worker = new Thread(Watch) { IsBackground = true, Name = "Audio endpoint registration" };
-            _worker.Start();
+            return true;
         }
-        catch (Exception ex) { Log.Warn("audio", $"Effect setup skipped: {ex.Message}"); }
+        catch (Exception ex) { Log.Warn("audio", $"Effect setup skipped: {ex.Message}"); return false; }
     }
 
+    static string? _status;
     static string? _last;
     static string? _endpoint;
 
     static void Update(EndpointEffects effects)
     {
-        string? current = null;
-        try { current = effects.Bind(); }
+        try
+        {
+            string? current = effects.Bind(_effectsAvailable);
+            Apply(effects, current);
+        }
         catch (Exception ex) { Log.Warn("audio", $"Endpoint binding skipped: {ex.Message}"); }
+    }
+
+    static void Apply(EndpointEffects effects, string? current)
+    {
         string? endpoint = effects.BoundEndpoint;
-        if (current == _last && _endpoint == endpoint) return;
-        EldOutput.Initialize(current);
-        Log.Info("audio", $"Effect binding: {_endpoint ?? "none"} -> {endpoint ?? "none"}");
+        if (current == _last && _endpoint == endpoint && _status == effects.Status) return;
+        EldOutput.Initialize(effects.EldSupported ? current : null);
+        using var config = Registry.LocalMachine.CreateSubKey(EndpointEffects.Config);
+        if (current != null && EldOutput.Ready) config.SetValue("EldPair", current);
+        else config.DeleteValue("EldPair", false);
+        Log.Info("audio", $"Effect binding: {_endpoint ?? "none"} -> {endpoint ?? "none"} ({_status}, ELD={EldOutput.Ready})");
+        _status = effects.Status;
         _endpoint = endpoint;
         _last = current;
     }

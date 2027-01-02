@@ -41,6 +41,8 @@ internal sealed unsafe class EldOutput : IDisposable
     [DllImport("airpods_native.dll")] static extern void apu_eld_release(nint h);
     [DllImport("airpods_native.dll")] static extern int apu_eld_encode(nint h, short[] pcm, [Out] byte[] au);
 
+    internal static bool Ready => _page != null && _pair != 0;
+
     internal static void Initialize(string? binding)
     {
         lock (Binding) InitializeLocked(binding);

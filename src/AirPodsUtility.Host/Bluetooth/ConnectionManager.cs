@@ -118,8 +118,15 @@ public sealed partial class ConnectionManager : IAsyncDisposable
     /// </summary>
     public event Action<ulong, bool>? HdVoiceChanged;
 
+    private readonly BindingMonitor _bindings = new();
+
     public void Start()
     {
+        _bindings.Start(() =>
+        {
+            Session?.RefreshBinding();
+            DevicesChanged?.Invoke();
+        });
         Log.Info("conn", $"start, lastUsed={Mac.Format(Settings.LastUsed)}");
         _link.LinkChanged += OnLinkChanged;
         _link.DevicesChanged += OnLinkDevicesChanged;
@@ -315,6 +322,7 @@ public sealed partial class ConnectionManager : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         Log.Info("conn", "dispose");
+        _bindings.Dispose();
         _link.Dispose();
         await _gate.WaitAsync().ConfigureAwait(false);
         try

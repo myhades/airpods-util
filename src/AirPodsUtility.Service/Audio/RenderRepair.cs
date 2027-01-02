@@ -17,8 +17,12 @@ internal static class RenderRepair
         return Models.FromModelNumber(System.Text.Encoding.ASCII.GetString(packet.Slice(n + 12, 5))) != null;
     }
 
-    internal static string? Match(ulong address, string? value, bool? known = null)
+    internal static string? Match(ulong address, string? value, bool? known = null) =>
+        Match(address, value, known, out _);
+
+    internal static string? Match(ulong address, string? value, bool? known, out AirPodsModel? model)
     {
+        model = null;
         if (address is 0 or > 0xFFFFFFFFFFFF || value == null ||
             !value.StartsWith(@"{1}.BTHENUM\{0000110B-0000-1000-8000-00805F9B34FB}_VID&0001004C_PID&", StringComparison.OrdinalIgnoreCase) ||
             !value.EndsWith($"&{address:X12}_C00000000", StringComparison.OrdinalIgnoreCase) ||
@@ -26,7 +30,9 @@ internal static class RenderRepair
         int start = value.IndexOf("_PID&", StringComparison.OrdinalIgnoreCase) + 5;
         if (value[start + 4] != '\\' || !ushort.TryParse(value.AsSpan(start, 4),
             System.Globalization.NumberStyles.AllowHexSpecifier, null, out ushort product) ||
-            !(known ?? Models.FromProximityId(product) != null)) return null;
+            known == false) return null;
+        model = Models.FromProximityId(product);
+        if (known == null && model == null) return null;
         return value[4..];
     }
 

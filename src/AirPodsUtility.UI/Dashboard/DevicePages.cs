@@ -474,7 +474,7 @@ public sealed partial class Dashboard
                     connectPolicy.Width = 292;
                 }
                 if (d.B("spatial"))
-                    Add("Spatial Audio", Choice(["off", "fixed", "headTracked"], host.S("spatialMode"),
+                    Add("Spatial Audio", Choice(d.B("headTracking") ? ["off", "fixed", "headTracked"] : ["off", "fixed"], host.S("spatialMode"),
                         value => Send(new { type = "setHostSetting", id, name = "spatialMode", value }),
                         key => T(key switch { "fixed" => "Fixed", "headTracked" => "Head Tracked", _ => "Off" })), offline: true);
                 if (Has("micSide")) Add("Microphone", Choice(["automatic", "left", "right"], state.S("micSide"),
@@ -577,7 +577,7 @@ public sealed partial class Dashboard
                         subtitle: T("Keep your PC from connecting automatically when it starts up or you turn on Bluetooth.")
                             + (locked ? " " + T("This setting is always on when Seamless Connection is on.") : ""));
                 }
-                if (d.B("spatial"))
+                if (d.B("lowLatencyAudio"))
                     Add("Low Audio Latency", Choice(["disabled", "standard", "enhanced"], d.S("audioLatency"),
                         value => Send(new { type = "setHostSetting", id, name = "audioLatency", value }),
                         key => Local("latency." + key, Words(key))), offline: true,

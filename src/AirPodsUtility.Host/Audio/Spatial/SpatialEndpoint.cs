@@ -23,11 +23,11 @@ internal sealed unsafe class SpatialEndpoint : IDisposable
         { return "disabled"; }
     }
 
-    internal static bool Installed(ulong address)
+    internal static bool Installed(ulong address, bool eld = false)
     {
         try
         {
-            return Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\AirPodsUtility\Spatial", "Pair", null)
+            return Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\AirPodsUtility\Spatial", eld ? "EldPair" : "Pair", null)
                 as string == address.ToString("X12");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)

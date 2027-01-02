@@ -32,7 +32,14 @@ public enum DeviceCapabilities
 /// Art is the illustration key; SingleBattery means one battery (AirPods Max) instead of left, right and case.
 /// StereoMic: the AAP 0x58 mic stream (Apple's studio-quality recording, H2 chip), which keeps audio in stereo.
 /// </summary>
-public sealed record AirPodsModel(string Name, string Art, DeviceCapabilities Capabilities, bool SingleBattery, bool StereoMic);
+public sealed record AirPodsModel(string Name, string Art, DeviceCapabilities Capabilities, bool SingleBattery, bool StereoMic)
+{
+    public bool SmartRouting { get; init; }
+    public bool Spatial { get; init; }
+    public bool Motion { get; init; }
+    public bool Eld { get; init; }
+    public bool RoleLocations { get; init; }
+}
 
 /// <summary>
 /// Model table keyed by AAP 0x1D model number (per Apple support 109525) and by Bluetooth product ID
@@ -73,8 +80,8 @@ public static class Models
             (new("AirPods 4 (ANC)", "airpods4", airPods4Anc, false, true), [0x201B], ["A3056", "A3055", "A3057"]),
             (new("AirPods 5", "airpods4", airPods4Anc, false, true), [0x2030, 0x2036], ["A3531", "A3532", "A3533", "A3439", "A3440", "A3441"]),
             (new("AirPods Pro 1", "pro", pro1, false, false), [0x200E], ["A2084", "A2083"]),
-            (new("AirPods Pro 2", "pro", pro2, false, true), [0x2014, 0x2024], ["A2931", "A2699", "A2698", "A3047", "A3048", "A3049"]),
-            (new("AirPods Pro 3", "pro", pro2 | DeviceCapabilities.HeartRate, false, true), [0x2027], ["A3063", "A3064", "A3065"]),
+            (new("AirPods Pro 2", "pro", pro2, false, true) { SmartRouting = true, Spatial = true, Motion = true, Eld = true, RoleLocations = true }, [0x2014, 0x2024], ["A2931", "A2699", "A2698", "A3047", "A3048", "A3049"]),
+            (new("AirPods Pro 3", "pro", pro2 | DeviceCapabilities.HeartRate, false, true) { SmartRouting = true, Spatial = true, Motion = true, Eld = true, RoleLocations = true }, [0x2027], ["A3063", "A3064", "A3065"]),
             (new("AirPods Max 1", "max", max1, true, false), [0x200A, 0x201F], ["A2096", "A3184"]),
             (new("AirPods Max 2", "max", max2, true, true), [], ["A3454"]),
         ];
