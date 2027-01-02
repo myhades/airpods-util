@@ -66,6 +66,13 @@ jobs:
           $options = @{ FdkSource = "$PWD\.build\fdk" }
           if ($env:PRERELEASE) { $options.Prerelease = $env:PRERELEASE }
           ./installer/build.ps1 @options
+      - name: Test endpoint registration, routing and spatial audio
+        shell: pwsh
+        run: |
+          foreach ($check in '--routing','--spatial','--battery-arc') {
+            dotnet run --project tests/NativeSmoke -c Release -- $check
+            if ($LASTEXITCODE) { throw "Smoke test failed ($check)" }
+          }
       - name: Verify notices and package codec sources
         shell: pwsh
         run: |
